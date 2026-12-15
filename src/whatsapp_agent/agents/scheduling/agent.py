@@ -14,7 +14,7 @@ from datetime import datetime
 from whatsapp_agent.agents.llm_provider import get_llm_provider
 from whatsapp_agent.agents.state import AgentState
 from whatsapp_agent.tools.registry import default_registry, ToolRunner, ToolExecutionError
-import whatsapp_agent.tools.definitions  # Ensure tools are registered
+import whatsapp_agent.tools.definitions  # noqa: F401 - Ensure tools are registered
 from whatsapp_agent.observability.logging import get_logger
 
 logger = get_logger(__name__)

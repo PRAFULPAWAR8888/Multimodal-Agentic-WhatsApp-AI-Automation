@@ -6,15 +6,15 @@ prevent unnecessary token usage and enforce input/output size limits.
 """
 from __future__ import annotations
 
-import logging
 from typing import Any
 import tiktoken
 from pydantic import BaseModel
 
 from whatsapp_agent.config.settings import get_settings
 from whatsapp_agent.core.exceptions import WhatsAppAgentError as AppError
+from whatsapp_agent.observability.logging import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class GovernanceError(AppError):

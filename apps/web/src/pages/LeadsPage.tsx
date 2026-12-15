@@ -101,7 +101,11 @@ export default function LeadsPage() {
     e.preventDefault()
     setSubmitting(true)
     try {
-      const res = await apiClient.post('/leads', formData)
+      const payload = {
+        ...formData,
+        email: formData.email.trim() || undefined,
+      }
+      const res = await apiClient.post('/leads', payload)
       setLeads(prev => [res.data, ...prev])
       setIsModalOpen(false)
       setFormData({

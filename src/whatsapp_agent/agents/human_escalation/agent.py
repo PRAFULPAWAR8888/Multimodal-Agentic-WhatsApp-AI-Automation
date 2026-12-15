@@ -72,8 +72,9 @@ async def human_escalation_agent_node(state: AgentState) -> AgentState:
                         conversation_id=str(conversation.id),
                         phone=state.get("contact_wa_id", "")
                     )
-                    # conversation.ai_enabled = False
-                    # conversation.status = ConversationStatus.ESCALATED
+                    conversation.ai_enabled = False
+                    conversation.status = ConversationStatus.ESCALATED
+                    conversation.escalation_reason = state.get("escalation_reason") or "Customer requested human support"
                     await db.commit()
                 else:
                     logger.error("escalation_failed_conversation_not_found", message_id=message_id)

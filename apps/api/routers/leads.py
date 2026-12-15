@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 from sqlalchemy import desc, func, select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -65,6 +65,13 @@ class LeadCreate(BaseModel):
     status: Optional[str] = "NEW"
     lead_score: Optional[int] = 50
     notes: Optional[str] = None
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_empty_email(cls, v: Any) -> Any:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
 
 class LeadUpdate(BaseModel):

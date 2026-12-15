@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from whatsapp_agent.agents.llm_provider import get_llm_provider
 from whatsapp_agent.agents.state import AgentState
 from whatsapp_agent.tools.registry import default_registry, ToolRunner
-import whatsapp_agent.tools.definitions  # Ensure tools are registered
+import whatsapp_agent.tools.definitions  # noqa: F401 - Ensure tools are registered
 from whatsapp_agent.database.models.leads import LeadExtractionSchema
 from whatsapp_agent.observability.logging import get_logger
 
