@@ -15,7 +15,6 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, 
 from pydantic import ValidationError
 
 from whatsapp_agent.config.settings import get_settings
-from whatsapp_agent.core.exceptions import WebhookSignatureError
 from whatsapp_agent.observability.logging import get_logger
 from whatsapp_agent.whatsapp.providers.factory import get_whatsapp_provider
 from whatsapp_agent.whatsapp.webhook_parser import InboundMessage, WhatsAppWebhookPayload

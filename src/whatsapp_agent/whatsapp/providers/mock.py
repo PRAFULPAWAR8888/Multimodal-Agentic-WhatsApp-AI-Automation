@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import uuid
-from collections import defaultdict
 from typing import Any
 
 from whatsapp_agent.observability.logging import get_logger

@@ -24,7 +24,7 @@ def _load_moondream():
     """Lazy-load the moondream2 model and processor."""
     try:
         from transformers import AutoModelForCausalLM, AutoTokenizer
-        import torch
+        import torch  # noqa: F401 - verifies torch availability
     except ImportError as exc:
         raise VisionError("transformers/torch not installed. Run: pip install transformers torch torchvision") from exc
 

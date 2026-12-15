@@ -1,7 +1,6 @@
 from typing import Any
 from mcp.server.mcpserver import MCPServer
 from whatsapp_agent.integrations.crm.factory import get_crm_provider
-import asyncio
 
 mcp = MCPServer("CRM_Server")
 

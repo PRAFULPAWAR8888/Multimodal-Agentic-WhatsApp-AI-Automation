@@ -47,9 +47,10 @@ async def trigger_outbound_campaign(
         
         await arq_pool.aclose()
         
-        logger.info("outbound_campaign_enqueued", job_id=job.job_id, type=request.campaign_type, phone=request.phone_number)
-        return {"status": "enqueued", "job_id": job.job_id}
-        
+        job_id = job.job_id if job else None
+        logger.info("outbound_campaign_enqueued", job_id=job_id, type=request.campaign_type, phone=request.phone_number)
+        return {"status": "enqueued", "job_id": job_id}
+
     except Exception as e:
         logger.error("campaign_trigger_failed", error=str(e))
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

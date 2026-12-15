@@ -9,7 +9,6 @@ directly to clients in production.
 from __future__ import annotations
 
 import uuid
-from typing import Any
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -20,15 +19,11 @@ from whatsapp_agent.core.exceptions import (
     AgentError,
     AuthenticationError,
     AuthorizationError,
-    ConfigurationError,
     ConflictError,
-    MediaValidationError,
     NotFoundError,
     PayloadTooLargeError,
     ProviderError,
     RateLimitError,
-    RetrievalError,
-    ToolExecutionError,
     ToolPermissionError,
     ValidationError,
     WhatsAppAgentError,

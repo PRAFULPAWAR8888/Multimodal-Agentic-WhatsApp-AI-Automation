@@ -12,7 +12,6 @@ from whatsapp_agent.database.session import get_db_session
 from whatsapp_agent.services.auth_service import AuthService
 from whatsapp_agent.security.dependencies import get_current_user
 from whatsapp_agent.database.models import User
-from whatsapp_agent.database.repositories.workspaces import WorkspaceRepository
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 

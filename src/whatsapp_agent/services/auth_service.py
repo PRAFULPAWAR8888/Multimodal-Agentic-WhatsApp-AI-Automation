@@ -10,7 +10,7 @@ from whatsapp_agent.security.passwords import hash_password, verify_password
 from whatsapp_agent.security.jwt import create_token_pair, decode_token
 from whatsapp_agent.database.repositories.users import UserRepository
 from whatsapp_agent.database.repositories.workspaces import WorkspaceRepository
-from whatsapp_agent.core.exceptions import AuthenticationError, ConflictError, ValidationError, InvalidTokenError
+from whatsapp_agent.core.exceptions import AuthenticationError, ConflictError
 from whatsapp_agent.database.models import WorkspaceRole
 from whatsapp_agent.observability.logging import get_logger
 

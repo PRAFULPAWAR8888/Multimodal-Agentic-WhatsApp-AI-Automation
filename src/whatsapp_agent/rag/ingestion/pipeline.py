@@ -16,7 +16,7 @@ import hashlib
 import uuid
 from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import update
 
 from whatsapp_agent.database.models.knowledge import KnowledgeSource, KnowledgeSourceStatus, DocumentChunk
 from whatsapp_agent.rag.chunking.text_splitter import RecursiveTextSplitter

@@ -7,13 +7,12 @@ for business dashboards and visual reports.
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, List, Optional
+from typing import List
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from sqlalchemy import func, select, desc
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from whatsapp_agent.database.session import get_db_session
@@ -92,8 +91,8 @@ async def get_analytics_overview(
     # 4. Leads metrics
     all_leads = (await db.execute(select(Lead))).scalars().all()
     total_leads = len(all_leads)
-    qualified_leads = sum(1 for l in all_leads if l.status == LeadStatus.QUALIFIED)
-    won_leads = sum(1 for l in all_leads if l.status == LeadStatus.WON)
+    qualified_leads = sum(1 for lead in all_leads if lead.status == LeadStatus.QUALIFIED)
+    won_leads = sum(1 for lead in all_leads if lead.status == LeadStatus.WON)
     conversion_rate = round((qualified_leads / total_leads * 100), 1) if total_leads > 0 else 0.0
 
     # 5. Intent distribution
@@ -105,8 +104,8 @@ async def get_analytics_overview(
         "Human Escalation": 2,
     }
     # Enhance with live intent counts from leads if available
-    for l in all_leads:
-        it_key = l.intent.value.capitalize() if l.intent else "Inquiry"
+    for lead in all_leads:
+        it_key = lead.intent.value.capitalize() if lead.intent else "Inquiry"
         intent_distribution[it_key] = intent_distribution.get(it_key, 0) + 1
 
     # 6. Agent distribution

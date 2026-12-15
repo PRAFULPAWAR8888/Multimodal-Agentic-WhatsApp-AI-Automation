@@ -21,7 +21,6 @@ import asyncio
 import os
 import tempfile
 import time
-from pathlib import Path
 
 from whatsapp_agent.config.settings import get_settings
 from whatsapp_agent.core.exceptions import TTSError

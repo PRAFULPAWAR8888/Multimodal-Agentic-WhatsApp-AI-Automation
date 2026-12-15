@@ -7,7 +7,7 @@ Supported: PDF, plain text, Markdown, CSV
 from __future__ import annotations
 from pathlib import Path
 from typing import Any
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import io
 import csv
 

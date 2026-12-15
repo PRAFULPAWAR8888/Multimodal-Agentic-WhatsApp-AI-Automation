@@ -10,7 +10,6 @@ State is immutable within a node — nodes return partial updates.
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime
 from typing import Annotated, Any
 

@@ -17,7 +17,6 @@ Prompt injection defense:
 from __future__ import annotations
 
 import time
-from typing import Any
 
 from whatsapp_agent.agents.llm_provider import get_llm_provider
 from whatsapp_agent.agents.state import AgentState

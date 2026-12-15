@@ -1,7 +1,7 @@
 import pytest
 
 from whatsapp_agent.workflows.main_workflow import get_workflow
-from whatsapp_agent.config.settings import get_settings, LLMProvider
+from whatsapp_agent.config.settings import get_settings
 from whatsapp_agent.agents.state import AgentState
 
 @pytest.fixture(autouse=True)

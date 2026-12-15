@@ -23,7 +23,6 @@ import time
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
-import numpy as np
 
 from whatsapp_agent.config.settings import get_settings
 from whatsapp_agent.core.exceptions import EmbeddingError

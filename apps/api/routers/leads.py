@@ -13,11 +13,11 @@ from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
-from sqlalchemy import desc, func, select, or_
+from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from whatsapp_agent.database.session import get_db_session
-from whatsapp_agent.database.models import Lead, LeadStatus, LeadIntent, User
+from whatsapp_agent.database.models import Lead, LeadIntent, LeadStatus, User, Workspace
 from whatsapp_agent.security.dependencies import get_current_user
 from whatsapp_agent.observability.logging import get_logger
 
@@ -181,22 +181,22 @@ async def get_lead_stats(
     all_leads = (await db.execute(select(Lead))).scalars().all()
     total = len(all_leads)
 
-    qualified = sum(1 for l in all_leads if l.status == LeadStatus.QUALIFIED)
-    won = sum(1 for l in all_leads if l.status == LeadStatus.WON)
-    new_count = sum(1 for l in all_leads if l.status == LeadStatus.NEW)
-    crm_synced = sum(1 for l in all_leads if l.crm_contact_id is not None)
+    qualified = sum(1 for lead in all_leads if lead.status == LeadStatus.QUALIFIED)
+    won = sum(1 for lead in all_leads if lead.status == LeadStatus.WON)
+    new_count = sum(1 for lead in all_leads if lead.status == LeadStatus.NEW)
+    crm_synced = sum(1 for lead in all_leads if lead.crm_contact_id is not None)
 
-    scores = [l.lead_score for l in all_leads if l.lead_score is not None]
+    scores = [lead.lead_score for lead in all_leads if lead.lead_score is not None]
     avg_score = round(sum(scores) / len(scores)) if scores else 0
 
     status_breakdown: dict[str, int] = {}
-    for l in all_leads:
-        st = l.status.value if l.status else "NEW"
+    for lead in all_leads:
+        st = lead.status.value if lead.status else "NEW"
         status_breakdown[st] = status_breakdown.get(st, 0) + 1
 
     intent_breakdown: dict[str, int] = {}
-    for l in all_leads:
-        it = l.intent.value if l.intent else "OTHER"
+    for lead in all_leads:
+        it = lead.intent.value if lead.intent else "OTHER"
         intent_breakdown[it] = intent_breakdown.get(it, 0) + 1
 
     return LeadStatsResponse(
@@ -220,11 +220,13 @@ async def create_lead(
     """Create a new lead manually in the CRM."""
     from whatsapp_agent.database.models import WorkspaceMember
 
-    # Find user's workspace
+    # Find user's workspace or fall back to default workspace
     ws_stmt = select(WorkspaceMember.workspace_id).where(WorkspaceMember.user_id == current_user.id).limit(1)
     ws_id = (await db.execute(ws_stmt)).scalar_one_or_none()
     if not ws_id:
-        ws_id = uuid.UUID("fb06fb3d-08f4-454c-9422-50f60c25239c")
+        ws_id = (await db.execute(select(Workspace.id).limit(1))).scalar_one_or_none()
+    if not ws_id:
+        raise HTTPException(status_code=404, detail="No workspace found for lead creation")
 
     try:
         status_enum = LeadStatus(lead_in.status.upper()) if lead_in.status else LeadStatus.NEW

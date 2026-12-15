@@ -4,7 +4,6 @@ Frappe/ERPNext CRM Provider.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 import httpx
 
@@ -395,13 +394,13 @@ class FrappeCRMProvider(CRMProvider):
                 leave_data = leave_resp.json().get("data", []) if leave_resp.status_code == 200 else []
                 
                 balances = []
-                for l in leave_data:
-                    allocated = float(l.get("total_leaves_allocated") or 0)
-                    taken = float(l.get("leaves_taken") or 0)
-                    expired = float(l.get("expired_leaves") or 0)
+                for leave_row in leave_data:
+                    allocated = float(leave_row.get("total_leaves_allocated") or 0)
+                    taken = float(leave_row.get("leaves_taken") or 0)
+                    expired = float(leave_row.get("expired_leaves") or 0)
                     balance = allocated - taken - expired
                     balances.append({
-                        "leave_type": l.get("leave_type"),
+                        "leave_type": leave_row.get("leave_type"),
                         "balance": balance
                     })
 

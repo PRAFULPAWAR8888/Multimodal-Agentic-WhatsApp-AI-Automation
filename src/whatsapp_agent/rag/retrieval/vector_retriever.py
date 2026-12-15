@@ -8,11 +8,10 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Assuming imports match the required structure
-from whatsapp_agent.database.models.knowledge import DocumentChunk
 from whatsapp_agent.rag.embedding.sentence_transformers import get_embedding_provider
 from whatsapp_agent.observability.logging import get_logger
 

@@ -1,6 +1,5 @@
 import base64
 import time
-from typing import Any
 
 from openai import OpenAI
 from whatsapp_agent.config.settings import get_settings

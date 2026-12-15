@@ -25,7 +25,7 @@ from tenacity import (
     wait_exponential,
 )
 
-from whatsapp_agent.config.settings import LLMProvider, get_settings
+from whatsapp_agent.config.settings import get_settings
 from whatsapp_agent.core.exceptions import (
     LLMContextLengthError,
     LLMError,

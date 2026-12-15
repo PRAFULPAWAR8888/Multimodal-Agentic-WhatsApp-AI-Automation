@@ -1,12 +1,11 @@
 import pytest
 import uuid
 from unittest.mock import AsyncMock, patch, MagicMock
-from datetime import datetime, timezone
 
 from whatsapp_agent.integrations.crm.mock import MockCRMProvider
 from whatsapp_agent.integrations.crm.frappe import FrappeCRMProvider
 from whatsapp_agent.integrations.crm.hubspot import HubSpotCRMProvider
-from whatsapp_agent.database.models.leads import Lead, LeadStatus, LeadIntent
+from whatsapp_agent.database.models.leads import Lead, LeadStatus
 from whatsapp_agent.tools.definitions.lead_tools import upsert_lead_record
 from apps.worker.main import sync_lead_to_crm
 

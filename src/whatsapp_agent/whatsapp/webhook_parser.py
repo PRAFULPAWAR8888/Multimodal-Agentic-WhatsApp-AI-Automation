@@ -6,8 +6,8 @@ Reference: https://developers.facebook.com/docs/whatsapp/cloud-api/webhooks/payl
 """
 from __future__ import annotations
 from datetime import datetime
-from typing import Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from typing import Any
+from pydantic import BaseModel, Field
 
 
 class WhatsAppProfile(BaseModel):

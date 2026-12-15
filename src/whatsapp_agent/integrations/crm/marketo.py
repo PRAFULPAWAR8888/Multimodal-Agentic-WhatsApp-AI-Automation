@@ -1,5 +1,5 @@
 import httpx
-from typing import Any, Optional
+from typing import Optional
 from whatsapp_agent.config.settings import get_settings
 from whatsapp_agent.observability.logging import get_logger
 

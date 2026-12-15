@@ -4,7 +4,6 @@ HubSpot CRM Provider.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 import httpx
 

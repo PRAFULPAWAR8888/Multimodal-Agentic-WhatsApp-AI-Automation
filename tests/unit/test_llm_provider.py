@@ -1,6 +1,6 @@
 import pytest
 
-from whatsapp_agent.agents.llm_provider import get_llm_provider, OpenAILLMProvider, OllamaLLMProvider, MockLLMProvider, HuggingFaceLLMProvider, LLMGateway, FallbackLLMProvider
+from whatsapp_agent.agents.llm_provider import get_llm_provider, OpenAILLMProvider, OllamaLLMProvider, HuggingFaceLLMProvider, LLMGateway, FallbackLLMProvider
 from whatsapp_agent.config.settings import get_settings, LLMProvider
 
 @pytest.fixture(autouse=True)

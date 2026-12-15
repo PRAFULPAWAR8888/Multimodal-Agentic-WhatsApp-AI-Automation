@@ -4,7 +4,9 @@ Calendar API Router.
 Handles OAuth flow for Google Calendar integration.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 import os
 import json
@@ -19,9 +21,9 @@ SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
 TOKEN_FILE = "google_calendar_token.json"
 
 
-auth_state = {}
+auth_state: dict[str, Any] = {}
 
-def get_google_client_config():
+def get_google_client_config() -> dict[str, Any]:
     if not settings.google_client_id or not settings.google_client_secret:
         raise HTTPException(status_code=500, detail="Google Client ID and Secret not configured")
 
@@ -59,7 +61,12 @@ async def google_calendar_login(request: Request):
 
 
 @router.get("/google/callback")
-async def google_calendar_callback(request: Request, code: str = None, state: str = None, error: str = None):
+async def google_calendar_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> dict[str, str]:
     """Handles the OAuth2 callback from Google."""
     if error:
         return {"error": f"Authorization failed: {error}"}

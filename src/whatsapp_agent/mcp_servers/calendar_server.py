@@ -1,7 +1,6 @@
 from typing import Any
 from mcp.server.mcpserver import MCPServer
 from whatsapp_agent.integrations.calendar.factory import get_calendar_provider
-import asyncio
 
 mcp = MCPServer("Calendar_Server")
 

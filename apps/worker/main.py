@@ -14,7 +14,6 @@ Workers are stateless and idempotent. Any job can be retried safely.
 from __future__ import annotations
 
 import os
-import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,6 @@ from typing import Any
 # Ensure src/ is on the Python path when running directly
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from arq import Worker, cron
 from arq.connections import RedisSettings
 
 from whatsapp_agent.config.settings import get_settings
@@ -51,12 +49,12 @@ logger = get_logger(__name__)
 # Keep task arguments simple (IDs, not objects) for reliability.
 
 
-async def process_whatsapp_webhook(ctx: dict, message_dict: dict, phone_number_id: str | None) -> None:
+async def process_whatsapp_webhook(ctx: dict[str, Any], message_dict: dict[str, Any], phone_number_id: str | None) -> None:
     """
     Process a received WhatsApp webhook event asynchronously.
     """
     logger.info("processing_whatsapp_webhook", wamid=message_dict.get("id"))
-    from datetime import datetime, timezone
+    from datetime import datetime
     factory = _get_session_factory()
     
     async with factory() as db:
@@ -223,7 +221,7 @@ async def process_whatsapp_webhook(ctx: dict, message_dict: dict, phone_number_i
             await redis.enqueue_job("process_document_message", str(msg.id))
 
 
-async def process_voice_message(ctx: dict, message_id: str) -> None:
+async def process_voice_message(ctx: dict[str, Any], message_id: str) -> None:
     """
     Download and transcribe a WhatsApp voice message.
 
@@ -319,7 +317,7 @@ async def process_voice_message(ctx: dict, message_id: str) -> None:
             # We could optionally update message status to FAILED here
 
 
-async def process_image_message(ctx: dict, message_id: str) -> None:
+async def process_image_message(ctx: dict[str, Any], message_id: str) -> None:
     """
     Download and analyze a WhatsApp image message.
 
@@ -374,7 +372,7 @@ async def process_image_message(ctx: dict, message_id: str) -> None:
                     text = await asyncio.wait_for(ocr.extract_text(image_bytes), timeout=15.0)
                     if len(text) > 2000:
                         text = text[:2000] + "... [TRUNCATED]"
-                    return text
+                    return str(text)
                 except Exception as e:
                     logger.warning("ocr_failed_or_timed_out", error=str(e))
                     return ""
@@ -384,7 +382,7 @@ async def process_image_message(ctx: dict, message_id: str) -> None:
                     desc = await asyncio.wait_for(vlm.describe_image(image_bytes, vision_prompt), timeout=25.0)
                     if len(desc) > 1500:
                         desc = desc[:1500] + "... [TRUNCATED]"
-                    return desc
+                    return str(desc)
                 except Exception as e:
                     logger.warning("vlm_failed", error=str(e))
                     return ""
@@ -425,7 +423,7 @@ async def process_image_message(ctx: dict, message_id: str) -> None:
             logger.error("image_processing_failed", message_id=message_id, error=str(e), exc_info=e)
 
 
-async def process_document_message(ctx: dict, message_id: str) -> None:
+async def process_document_message(ctx: dict[str, Any], message_id: str) -> None:
     """
     Download and extract content from a WhatsApp document.
 
@@ -492,7 +490,7 @@ async def process_document_message(ctx: dict, message_id: str) -> None:
             logger.error("document_processing_failed", message_id=message_id, error=str(e), exc_info=e)
 
 
-async def run_agent(ctx: dict, agent_run_id: str) -> None:
+async def run_agent(ctx: dict[str, Any], agent_run_id: str) -> None:
     """
     Execute a supervisor agent run for a processed message.
 
@@ -506,7 +504,7 @@ async def run_agent(ctx: dict, agent_run_id: str) -> None:
     from whatsapp_agent.database.models.whatsapp import WhatsAppMessage, WhatsAppContact, MessageDirection
     from whatsapp_agent.core.governance import InputSizeGuard, ContextManager
     import time
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     factory = _get_session_factory()
     run_uuid = uuid.UUID(agent_run_id)
@@ -677,7 +675,7 @@ async def run_agent(ctx: dict, agent_run_id: str) -> None:
                 await db.commit()
 
 
-async def ingest_knowledge_source(ctx: dict, source_id: str) -> None:
+async def ingest_knowledge_source(ctx: dict[str, Any], source_id: str) -> None:
     """
     Ingest a knowledge source into the vector store.
     """
@@ -690,7 +688,7 @@ async def ingest_knowledge_source(ctx: dict, source_id: str) -> None:
     from sqlalchemy import select
     import uuid
     import hashlib
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     factory = _get_session_factory()
     src_uuid = uuid.UUID(source_id)
@@ -774,7 +772,7 @@ async def ingest_knowledge_source(ctx: dict, source_id: str) -> None:
             await db.commit()
 
 
-async def sync_lead_to_crm(ctx: dict, lead_id: str) -> None:
+async def sync_lead_to_crm(ctx: dict[str, Any], lead_id: str) -> None:
     """
     Sync a qualified lead to the configured CRM provider.
     """
@@ -786,7 +784,6 @@ async def sync_lead_to_crm(ctx: dict, lead_id: str) -> None:
     from whatsapp_agent.integrations.crm.marketo import get_marketo_provider
     from sqlalchemy import select
     import uuid
-    import asyncio
     from datetime import datetime, timezone
 
     factory = _get_session_factory()
@@ -900,7 +897,7 @@ async def execute_outbound_campaign(ctx: dict[str, Any], phone_number: str, camp
 
 # ── Startup/Shutdown Hooks ─────────────────────────────────────────────────────
 
-async def startup(ctx: dict) -> None:
+async def startup(ctx: dict[str, Any]) -> None:
     """
     Worker startup: initialize DB connection and shared resources.
     Called once when the worker process starts.
@@ -959,7 +956,7 @@ async def startup(ctx: dict) -> None:
         logger.warning("embedding_warmup_skipped", error=str(e))
 
 
-async def shutdown(ctx: dict) -> None:
+async def shutdown(ctx: dict[str, Any]) -> None:
     """
     Worker shutdown: close DB connections and clean up resources.
     Called once when the worker process stops.
@@ -1020,7 +1017,6 @@ class WorkerSettings:
 
 if __name__ == "__main__":
     """Allow running the worker directly: python -m apps.worker.main"""
-    import asyncio
     from arq import run_worker
 
-    asyncio.run(run_worker(WorkerSettings))
+    run_worker(WorkerSettings)  # type: ignore[arg-type]

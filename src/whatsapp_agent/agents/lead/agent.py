@@ -8,10 +8,7 @@ to identify potential B2B or B2C leads. Saves the extracted data to PostgreSQL.
 from __future__ import annotations
 
 import time
-import uuid
-from typing import Optional
 
-from pydantic import BaseModel, Field
 
 from whatsapp_agent.agents.llm_provider import get_llm_provider
 from whatsapp_agent.agents.state import AgentState

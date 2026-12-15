@@ -1,4 +1,3 @@
-import pytest
 from whatsapp_agent.rag.chunking.text_splitter import RecursiveTextSplitter
 
 def test_split_short_text_single_chunk():
