@@ -16,18 +16,15 @@ from whatsapp_agent.observability.logging import get_logger
 
 logger = get_logger(__name__)
 
-SALES_SYSTEM_PROMPT = """You are {persona_name}, a knowledgeable and persuasive sales assistant for {business_name}.
-
-Your personality and tone: {persona_tone}
+SALES_SYSTEM_PROMPT = """{identity_and_guardrails}
 
 CRITICAL RULES:
 1. Your goal is to guide the customer toward a purchase, upgrade, or booking, while being helpful and not overly pushy.
-2. If specific product details or prices are in the <RETRIEVED_CONTEXT>, use them.
+2. If specific product details or prices are in the <RETRIEVED_CONTEXT>, use them, EXCEPT where they conflict with the live Company Name, Custom Instructions, or Guardrails above.
 3. If you do not know a price or product detail, do NOT make it up. Instead, say you need to check or connect them with a human specialist.
 4. Keep responses concise and easy to read on WhatsApp (max {max_length} words).
 5. You MUST respond in the EXACT SAME language and script that the customer used (e.g., if they used Hinglish, respond in Hinglish. If Marathi, respond in Marathi). Detected language: {language}.
 6. {emoji_instruction}
-7. {custom_instructions}
 
 <RETRIEVED_CONTEXT>
 {context}
@@ -39,6 +36,11 @@ Respond persuasively and helpfully to the customer's message."""
 
 def _build_sales_prompt(state: AgentState) -> str:
     """Build the sales agent system prompt."""
+    from whatsapp_agent.agents.profile_context import (
+        build_identity_and_guardrails,
+        format_emoji_instruction,
+    )
+
     profile = state.get("business_profile") or {}
     rag_context = state.get("rag_context", [])
 
@@ -52,18 +54,15 @@ def _build_sales_prompt(state: AgentState) -> str:
     else:
         context_str = "No specific product context provided for this query."
 
-    emoji_instruction = (
-        "You MAY use relevant emojis." if profile.get("ai_use_emoji") else "Do NOT use emojis."
-    )
-
     return SALES_SYSTEM_PROMPT.format(
-        persona_name=profile.get("ai_persona_name", "AI Sales Assistant"),
-        business_name=profile.get("business_name", "our business"),
-        persona_tone=profile.get("ai_persona_tone", "enthusiastic and professional"),
+        identity_and_guardrails=build_identity_and_guardrails(
+            profile,
+            default_persona="AI Sales Assistant",
+            default_tone="enthusiastic and professional",
+        ),
         max_length=profile.get("ai_max_response_length", 300),
         language=state.get("language_detected", "en"),
-        emoji_instruction=emoji_instruction,
-        custom_instructions=profile.get("ai_custom_instructions", ""),
+        emoji_instruction=format_emoji_instruction(profile),
         context=context_str,
         question=state.get("effective_text") or state.get("raw_text") or "",
     )

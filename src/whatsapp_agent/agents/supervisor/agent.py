@@ -112,18 +112,9 @@ def _build_business_context(business_profile: dict[str, Any] | None) -> str:
     if not business_profile:
         return "Business: AI Assistant | Tone: Professional"
 
-    lines = [
-        f"Business: {business_profile.get('business_name', 'AI Assistant')}",
-        f"AI Persona: {business_profile.get('ai_persona_name', 'AI Assistant')} ({business_profile.get('ai_persona_role', 'Assistant')})",
-        f"Tone: {business_profile.get('ai_persona_tone', 'professional')}",
-    ]
-    if desc := business_profile.get("business_description"):
-        lines.append(f"Description: {desc[:200]}")
-    if instructions := business_profile.get("ai_custom_instructions"):
-        lines.append(f"Instructions: {instructions[:300]}")
-    if restrictions := business_profile.get("ai_restrictions"):
-        lines.append(f"Restrictions: {restrictions}")
-    return "\n".join(lines)
+    from whatsapp_agent.agents.profile_context import build_identity_and_guardrails
+
+    return build_identity_and_guardrails(business_profile, max_instructions=800)
 
 
 def _format_conversation_history(history: list[dict[str, Any]]) -> str:

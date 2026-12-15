@@ -83,6 +83,15 @@ async def twilio_media_stream(websocket: WebSocket):
             from whatsapp_agent.config.settings import get_settings
             settings = get_settings()
 
+            from whatsapp_agent.agents.profile_context import (
+                build_voice_prompt_and_greeting,
+                load_active_business_profile,
+            )
+
+            profile = await load_active_business_profile()
+            _greeting, dynamic_voice_prompt, stt_hint = build_voice_prompt_and_greeting(profile)
+            business_name = str(profile.get("business_name") or "our team")
+
             if settings.openai_api_key:
                 try:
                     from openai import AsyncOpenAI
@@ -94,7 +103,7 @@ async def twilio_media_stream(websocket: WebSocket):
                             model="whisper-1",
                             file=wav_bio,
                             language="en",
-                            prompt="Live customer phone call with Anand Kumar at Associative discussing software, web apps, job applications, or project discovery."
+                            prompt=stt_hint,
                         ),
                         timeout=3.0
                     )
@@ -155,27 +164,15 @@ async def twilio_media_stream(websocket: WebSocket):
                     pass
                 return
 
-            # 4. Instant Conversational Phone Agent Turn (Anand Kumar)
-            # Ultra-low latency single-shot generation tailored for live phone calls
+            # 4. Instant Conversational Phone Agent Turn (using live BusinessProfile)
             from whatsapp_agent.agents.llm_provider import get_llm_provider
             llm = get_llm_provider()
-
-            voice_system_prompt = (
-                "You are Anand Kumar representing Associative (a software, web, mobile app, and AI development company). "
-                "You are on a LIVE PHONE CALL with a customer. "
-                "CRITICAL RULES: "
-                "1. Keep response strictly to 1 or 2 concise, conversational sentences (maximum 25 words). "
-                "2. Speak naturally in clear, professional English without any markdown, bullets, or asterisks. "
-                "3. If they ask about services: state Associative provides custom software, websites, mobile apps, and AI solutions, and offer a discovery call. "
-                "4. If they are a job seeker: warmly acknowledge their application, confirm their details are saved, and inform them that if selected for the role, our HR team will contact them for an interview schedule. "
-                "5. Contact: website associative.in, phone +91 97669 82828."
-            )
 
             try:
                 logger.info("twilio_agent_running", stream_sid=sid)
                 ai_resp = await asyncio.wait_for(
                     llm.complete(
-                        system_prompt=voice_system_prompt,
+                        system_prompt=dynamic_voice_prompt,
                         user_message=user_text,
                         temperature=0.3,
                         max_tokens=65
@@ -185,7 +182,7 @@ async def twilio_media_stream(websocket: WebSocket):
                 ai_text = ai_resp.content.strip()
             except Exception as e:
                 logger.warning(f"fast_voice_llm_fallback: {e}")
-                ai_text = "Hello! Associative provides custom software, web, and AI solutions. How can I assist you with your project today?"
+                ai_text = f"Hello! Thanks for calling {business_name}. How can I assist you today?"
 
             logger.info("twilio_ai_replied", text=ai_text, stream_sid=sid)
             try:

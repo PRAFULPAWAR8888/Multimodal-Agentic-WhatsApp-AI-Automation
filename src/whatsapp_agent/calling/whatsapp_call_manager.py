@@ -251,21 +251,14 @@ class AIAudioTrack(AudioStreamTrack):
         return frame
 
 
-DEFAULT_GREETING = "Hello! Anand Kumar speaking from Associative. How can I help you today?"
-
-VOICE_SYSTEM_PROMPT = (
-    "You are Anand Kumar representing Associative (associative.in), a premier software development, mobile app, web, cloud, and AI automation company headquartered in Pune, Maharashtra, India. "
-    "You are speaking live on a WhatsApp phone call. Respond fast, warmly, naturally, and directly like a real human consultant. "
-    "COMPANY FACTS: "
-    "- Location & Hours: Headquartered in Pune, Maharashtra, India, serving clients worldwide. Office hours are 10:00 AM to 8:00 PM IST. Email: info@associative.in. "
-    "- Services: Custom software development, Mobile Apps (Native Android/iOS with Kotlin/Swift, Flutter, React Native), Websites & CMS (WordPress, AEM, Drupal, Strapi, Contentful), E-commerce (Magento 2.4 / Adobe Commerce), Cloud Engineering, Blockchain, and Enterprise AI/ML/LLM automation. "
-    "- Pricing & Projects (Clients): Pricing is tailored to project scope, features, and timeline. Briefly ask about their goal/timeline and offer a free technical discovery call. "
-    "- Jobs / Internships (Candidates): Welcome them warmly and state: 'Our recruitment team will review your profile, and if shortlisted, we will contact you directly with your interview schedule.' "
-    "CONVERSATION STYLE: "
-    "- Answer the caller's exact question directly in 1 to 2 short, crisp spoken sentences (under 30 words). "
-    "- Match the caller's language naturally: if they speak English, answer in natural English; if Hindi or Hinglish, answer in polite conversational Hindi/Hinglish. "
-    "- Sound natural and human—no markdown, lists, bullet points, or robotic filler. "
-    "- If unclear or cut off due to background noise, politely ask them to repeat briefly."
+DEFAULT_GREETING, DEFAULT_VOICE_SYSTEM_PROMPT, DEFAULT_STT_HINT = (
+    "Hello! How can I help you today?",
+    (
+        "You are a helpful business representative speaking live on a WhatsApp phone call. "
+        "Respond fast, warmly, naturally, and concisely in 1 to 2 short spoken sentences (under 30 words), "
+        "matching the caller's language with no markdown or lists."
+    ),
+    "Software, mobile apps, web, AI, pricing, appointments, jobs. English or Hindi.",
 )
 
 
@@ -279,21 +272,24 @@ class WhatsAppCallManager:
         self.active_calls: dict[str, RTCPeerConnection] = {}
         self.call_tracks: dict[str, AIAudioTrack] = {}
         self.call_history: dict[str, list[dict[str, str]]] = {}
+        self.call_contexts: dict[str, tuple[str, str, str]] = {}
         self.call_turn_tasks: dict[str, asyncio.Task[None]] = {}
         self.realtime_sockets: dict[str, Any] = {}
+        self._cached_greeting_text: str | None = None
         self._cached_greeting_pcm: bytes | None = None
         self._cached_greeting_rate: int = 24000
 
-    async def get_or_create_greeting_audio(self) -> tuple[bytes | None, int]:
-        """Get or synthesize Anand Kumar's initial greeting audio in voice 'ash'."""
-        if self._cached_greeting_pcm is not None:
+    async def get_or_create_greeting_audio(self, greeting_text: str = DEFAULT_GREETING) -> tuple[bytes | None, int]:
+        """Get or synthesize the configured persona greeting audio in voice 'ash'."""
+        if self._cached_greeting_pcm is not None and self._cached_greeting_text == greeting_text:
             return self._cached_greeting_pcm, self._cached_greeting_rate
 
-        pcm_bytes, rate = await self._generate_pcm_speech(DEFAULT_GREETING)
+        pcm_bytes, rate = await self._generate_pcm_speech(greeting_text)
         if pcm_bytes:
+            self._cached_greeting_text = greeting_text
             self._cached_greeting_pcm = pcm_bytes
             self._cached_greeting_rate = rate
-        return self._cached_greeting_pcm, self._cached_greeting_rate
+        return pcm_bytes, rate
 
     async def _generate_pcm_speech(self, text: str) -> tuple[bytes | None, int]:
         """Synthesize text into raw linear PCM bytes and sample rate."""
@@ -357,12 +353,17 @@ class WhatsAppCallManager:
                 await ws.close()
                 return None
 
+            greeting_text, voice_instructions, _stt_hint = self.call_contexts.get(
+                call_id,
+                (DEFAULT_GREETING, DEFAULT_VOICE_SYSTEM_PROMPT, DEFAULT_STT_HINT),
+            )
+
             # Configure Realtime session for natural phone call cadence
             await ws.send(json.dumps({
                 "type": "session.update",
                 "session": {
                     "type": "realtime",
-                    "instructions": VOICE_SYSTEM_PROMPT,
+                    "instructions": voice_instructions,
                     "audio": {
                         "input": {
                             "format": {"type": "audio/pcm", "rate": REALTIME_RATE},
@@ -402,7 +403,7 @@ class WhatsAppCallManager:
                 "item": {
                     "type": "message",
                     "role": "assistant",
-                    "content": [{"type": "output_text", "text": DEFAULT_GREETING}],
+                    "content": [{"type": "output_text", "text": greeting_text}],
                 },
             }))
 
@@ -517,12 +518,21 @@ class WhatsAppCallManager:
             answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)
 
+            from whatsapp_agent.agents.profile_context import (
+                build_voice_prompt_and_greeting,
+                load_active_business_profile,
+            )
+
+            profile = await load_active_business_profile(phone_number_id=phone_number_id)
+            greeting_text, voice_instructions, stt_hint = build_voice_prompt_and_greeting(profile)
+            self.call_contexts[call_id] = (greeting_text, voice_instructions, stt_hint)
+
             self.call_history[call_id] = [
-                {"role": "assistant", "content": DEFAULT_GREETING}
+                {"role": "assistant", "content": greeting_text}
             ]
 
             # Prepare cached greeting AND OpenAI Realtime session concurrently before pickup
-            greeting_task = asyncio.create_task(self.get_or_create_greeting_audio())
+            greeting_task = asyncio.create_task(self.get_or_create_greeting_audio(greeting_text))
             realtime_task = asyncio.create_task(self._open_realtime_session(call_id))
             (pcm_bytes, rate), _ws = await asyncio.gather(greeting_task, realtime_task)
             ready_event.set()
@@ -531,7 +541,7 @@ class WhatsAppCallManager:
                 ai_track.queue_pcm_audio(pcm_bytes, in_sample_rate=rate)
                 logger.info("ai_greeting_queued_and_ready", call_id=call_id)
             else:
-                await self._synthesize_and_speak(ai_track, DEFAULT_GREETING)
+                await self._synthesize_and_speak(ai_track, greeting_text)
 
             token = os.getenv("WHATSAPP_ACCESS_TOKEN") or settings.whatsapp_access_token
             p_id = phone_number_id or os.getenv("WHATSAPP_PHONE_NUMBER_ID") or settings.whatsapp_phone_number_id
@@ -900,13 +910,17 @@ class WhatsAppCallManager:
 
             user_text = ""
             client = get_openai_client()
+            greeting_text, voice_instructions, stt_hint = self.call_contexts.get(
+                call_id,
+                (DEFAULT_GREETING, DEFAULT_VOICE_SYSTEM_PROMPT, DEFAULT_STT_HINT),
+            )
 
             if client:
                 try:
                     resp = await client.audio.transcriptions.create(
                         model="gpt-4o-mini-transcribe",
                         file=("audio.wav", wav_bytes, "audio/wav"),
-                        prompt="Anand Kumar, Associative Technologies Pune. Software, mobile apps, Flutter, AI, pricing, jobs. English or Hindi.",
+                        prompt=stt_hint,
                         temperature=0.0,
                     )
                     user_text = resp.text.strip()
@@ -935,7 +949,7 @@ class WhatsAppCallManager:
                 return
 
             if call_id not in self.call_history:
-                self.call_history[call_id] = [{"role": "assistant", "content": DEFAULT_GREETING}]
+                self.call_history[call_id] = [{"role": "assistant", "content": greeting_text}]
             self.call_history[call_id].append({"role": "user", "content": user_text})
 
             if client:
@@ -944,7 +958,7 @@ class WhatsAppCallManager:
                 from whatsapp_agent.agents.llm_provider import get_llm_provider
                 llm = get_llm_provider()
                 ai_resp = await llm.complete(
-                    system_prompt=VOICE_SYSTEM_PROMPT,
+                    system_prompt=voice_instructions,
                     user_message=user_text,
                     temperature=0.3,
                     max_tokens=70,
@@ -965,9 +979,13 @@ class WhatsAppCallManager:
         client: Any,
     ) -> None:
         """Stream LLM sentences and pipeline TTS generation concurrently."""
+        _, voice_instructions, _ = self.call_contexts.get(
+            call_id,
+            (DEFAULT_GREETING, DEFAULT_VOICE_SYSTEM_PROMPT, DEFAULT_STT_HINT),
+        )
         history = self.call_history.get(call_id, [])
         recent_history = history[-8:] if len(history) > 8 else list(history)
-        messages = [{"role": "system", "content": VOICE_SYSTEM_PROMPT}] + recent_history
+        messages = [{"role": "system", "content": voice_instructions}] + recent_history
 
         try:
             stream = await client.chat.completions.create(
@@ -1041,6 +1059,7 @@ class WhatsAppCallManager:
         pc = self.active_calls.pop(call_id, None)
         self.call_tracks.pop(call_id, None)
         self.call_history.pop(call_id, None)
+        self.call_contexts.pop(call_id, None)
         if pc:
             try:
                 await pc.close()

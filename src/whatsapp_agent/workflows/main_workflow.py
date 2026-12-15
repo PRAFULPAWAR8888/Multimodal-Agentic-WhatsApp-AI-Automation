@@ -98,58 +98,15 @@ async def deterministic_agent_node(state: AgentState) -> AgentState:
 # ── Pre-Agent Nodes ────────────────────────────────────────────────────────────
 
 async def load_business_profile_node(state: AgentState) -> AgentState:
-    """
-    Load the BusinessProfile configuration for this workspace.
-
-    TODO (Phase 8): Load from DB via WorkspaceRepository.
-    For now, returns a default profile.
-    """
-    logger.debug(
-        "loading_business_profile",
-        workspace_id=state.get("workspace_id"),
-    )
-    import uuid
-    from whatsapp_agent.database.session import _get_session_factory
-    from whatsapp_agent.database.repositories.workspaces import WorkspaceRepository
+    """Load the live BusinessProfile configuration for this workspace."""
+    from whatsapp_agent.agents.profile_context import load_active_business_profile
 
     workspace_id = state.get("workspace_id")
+    logger.debug("loading_business_profile", workspace_id=workspace_id)
     if not workspace_id:
         return state
 
-    profile = None
-    try:
-        factory = _get_session_factory()
-        async with factory() as db:
-            repo = WorkspaceRepository(db)
-            try:
-                ws_uuid = uuid.UUID(workspace_id)
-                profile = await repo.get_business_profile(ws_uuid)
-            except Exception as e:
-                logger.error("failed_to_load_business_profile", error=str(e))
-                profile = None
-
-            if not profile:
-                from sqlalchemy import select
-                from whatsapp_agent.database.models import Workspace
-                default_ws = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
-                if default_ws:
-                    profile = await repo.get_business_profile(default_ws.id)
-    except Exception as e:
-        logger.debug("business_profile_db_unavailable_using_default", error=str(e))
-
-    if not profile:
-        profile = {
-            "business_name": "Our Business",
-            "ai_persona_name": "AI Assistant",
-            "ai_persona_role": "Customer Support",
-            "ai_persona_tone": "professional",
-            "ai_response_language": "en",
-            "ai_max_response_length": 500,
-            "ai_use_emoji": False,
-            "ai_custom_instructions": "",
-            "ai_restrictions": "",
-            "escalation_keywords_json": ["speak to human", "talk to agent", "human please", "legal action"],
-        }
+    profile = await load_active_business_profile(workspace_id=workspace_id)
     return {**state, "business_profile": profile}
 
 

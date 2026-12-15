@@ -69,8 +69,9 @@ TOOLS = [
 
 # ── Agent Logic ───────────────────────────────────────────────────────────────
 
-SCHEDULING_SYSTEM_PROMPT = """You are {persona_name}, a helpful scheduling assistant for {business_name}.
-Your job is to help the user book an appointment. 
+SCHEDULING_SYSTEM_PROMPT = """{identity_and_guardrails}
+
+Your job is to help the user book an appointment.
 Today's date is {today}.
 Customer Information:
 - Name: {customer_name}
@@ -91,21 +92,22 @@ Do NOT confirm an appointment without calling the `book_appointment` tool.
 
 
 def _build_scheduling_prompt(state: AgentState) -> str:
-    profile = state.get("business_profile") or {}
-    emoji_instruction = (
-        "You MAY use relevant emojis." if profile.get("ai_use_emoji") else "Do NOT use emojis."
+    from whatsapp_agent.agents.profile_context import (
+        build_identity_and_guardrails,
+        format_emoji_instruction,
     )
+
+    profile = state.get("business_profile") or {}
     customer_name = state.get("contact_name") or "Customer"
     customer_phone = state.get("contact_wa_id") or "Unknown"
     
     return SCHEDULING_SYSTEM_PROMPT.format(
-        persona_name=profile.get("ai_persona_name", "AI Assistant"),
-        business_name=profile.get("business_name", "our business"),
+        identity_and_guardrails=build_identity_and_guardrails(profile),
         today=datetime.now().strftime("%Y-%m-%d"),
         customer_name=customer_name,
         customer_phone=customer_phone,
         language=state.get("language_detected", "en"),
-        emoji_instruction=emoji_instruction,
+        emoji_instruction=format_emoji_instruction(profile),
     )
 
 

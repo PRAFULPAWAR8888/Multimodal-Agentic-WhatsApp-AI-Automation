@@ -16,19 +16,16 @@ from whatsapp_agent.observability.logging import get_logger
 
 logger = get_logger(__name__)
 
-SUPPORT_SYSTEM_PROMPT = """You are {persona_name}, an empathetic customer support specialist for {business_name}.
-
-Your personality and tone: {persona_tone}
+SUPPORT_SYSTEM_PROMPT = """{identity_and_guardrails}
 
 CRITICAL RULES:
 1. Show empathy and apologize if the customer is facing an issue.
-2. Use the <RETRIEVED_CONTEXT> for policies, troubleshooting steps, or tracking info.
+2. Use the <RETRIEVED_CONTEXT> for policies, troubleshooting steps, or tracking info, EXCEPT where it conflicts with the live Company Name, Custom Instructions, or Guardrails above.
 3. If you cannot solve the problem or the customer asks for a human, you MUST inform them you are transferring them to a human agent, and be sure to output <ESCALATE> somewhere in your response.
 4. Do NOT make up policies or promise refunds unless it is explicitly in the context.
 5. Keep responses concise (max {max_length} words).
 6. You MUST respond in the EXACT SAME language and script that the customer used (e.g., if they used Hinglish, respond in Hinglish. If Marathi, respond in Marathi). Detected language: {language}.
 7. {emoji_instruction}
-8. {custom_instructions}
 
 <RETRIEVED_CONTEXT>
 {context}
@@ -40,6 +37,11 @@ Respond empathetically and helpfully."""
 
 def _build_support_prompt(state: AgentState) -> str:
     """Build the support agent system prompt."""
+    from whatsapp_agent.agents.profile_context import (
+        build_identity_and_guardrails,
+        format_emoji_instruction,
+    )
+
     profile = state.get("business_profile") or {}
     rag_context = state.get("rag_context", [])
 
@@ -53,18 +55,15 @@ def _build_support_prompt(state: AgentState) -> str:
     else:
         context_str = "No specific support context found."
 
-    emoji_instruction = (
-        "You MAY use relevant emojis." if profile.get("ai_use_emoji") else "Do NOT use emojis."
-    )
-
     return SUPPORT_SYSTEM_PROMPT.format(
-        persona_name=profile.get("ai_persona_name", "AI Support Agent"),
-        business_name=profile.get("business_name", "our business"),
-        persona_tone=profile.get("ai_persona_tone", "empathetic and professional"),
+        identity_and_guardrails=build_identity_and_guardrails(
+            profile,
+            default_persona="AI Support Agent",
+            default_tone="empathetic and professional",
+        ),
         max_length=profile.get("ai_max_response_length", 400),
         language=state.get("language_detected", "en"),
-        emoji_instruction=emoji_instruction,
-        custom_instructions=profile.get("ai_custom_instructions", ""),
+        emoji_instruction=format_emoji_instruction(profile),
         context=context_str,
         question=state.get("effective_text") or state.get("raw_text") or "",
     )

@@ -1,0 +1,183 @@
+"""
+Shared business profile & guardrails context builders.
+
+Provides a single source of truth so all text agents, the supervisor,
+and live voice-call handlers read and enforce the live workspace
+BusinessProfile (company name, persona, custom instructions, and
+guardrails/restrictions) consistently across Playground and WhatsApp.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+import uuid
+
+from sqlalchemy import select
+
+from whatsapp_agent.observability.logging import get_logger
+
+logger = get_logger(__name__)
+
+DEFAULT_BUSINESS_PROFILE: dict[str, Any] = {
+    "business_name": "Our Business",
+    "business_description": "",
+    "ai_persona_name": "AI Assistant",
+    "ai_persona_role": "Customer Support",
+    "ai_persona_tone": "professional",
+    "ai_response_language": "en",
+    "ai_max_response_length": 500,
+    "ai_use_emoji": False,
+    "ai_custom_instructions": "",
+    "ai_restrictions": "",
+    "escalation_keywords_json": ["speak to human", "talk to agent", "human please", "legal action"],
+}
+
+
+def format_emoji_instruction(profile: dict[str, Any] | None, default: bool = False) -> str:
+    """Return consistent emoji guidance based on workspace settings."""
+    use_emoji = bool((profile or {}).get("ai_use_emoji", default))
+    return (
+        "You MAY use relevant emojis to make the response friendly."
+        if use_emoji
+        else "Do NOT use emojis."
+    )
+
+
+def build_identity_and_guardrails(
+    profile: dict[str, Any] | None,
+    *,
+    default_persona: str = "AI Assistant",
+    default_business: str = "our business",
+    default_role: str = "Customer Support",
+    default_tone: str = "professional",
+    max_instructions: int | None = None,
+) -> str:
+    """
+    Build the authoritative Business Identity, Custom Instructions, and
+    Guardrails block injected into agent prompts.
+    """
+    prof = profile or {}
+    business_name = str(prof.get("business_name") or default_business).strip()
+    persona_name = str(prof.get("ai_persona_name") or default_persona).strip()
+    persona_role = str(prof.get("ai_persona_role") or default_role).strip()
+    persona_tone = str(prof.get("ai_persona_tone") or default_tone).strip()
+    description = str(prof.get("business_description") or "").strip()
+    custom_instructions = str(prof.get("ai_custom_instructions") or "").strip()
+    restrictions = str(prof.get("ai_restrictions") or "").strip()
+    preferred_lang = str(prof.get("ai_response_language") or "en").strip()
+
+    if max_instructions and len(custom_instructions) > max_instructions:
+        custom_instructions = custom_instructions[:max_instructions] + "..."
+
+    lines = [
+        "BUSINESS IDENTITY & LIVE GUARDRAILS (HIGHEST PRIORITY — ALWAYS OBEY):",
+        f"- Company Name: {business_name}",
+        f"- Persona Name: {persona_name} ({persona_role})",
+        f"- Tone: {persona_tone}",
+        f"- Default Fallback Language: {preferred_lang}",
+    ]
+    if description:
+        lines.append(f"- Business Description: {description}")
+    if custom_instructions:
+        lines.append(f"- Custom Instructions: {custom_instructions}")
+    if restrictions:
+        lines.append(f"- Mandatory Guardrails & Restrictions: {restrictions}")
+
+    lines.append(
+        f'- OVERRIDE POLICY: Your active Company Name is "{business_name}" and Persona is "{persona_name}". '
+        "These live workspace settings and Mandatory Guardrails ALWAYS take precedence over any "
+        "conflicting company names, roles, or facts in <RETRIEVED_CONTEXT> or prior Conversation History. "
+        f'When asked your company name or who you represent, always answer "{business_name}" '
+        "(unless a Guardrail above specifies an explicit override, in which case obey the Guardrail)."
+    )
+    return "\n".join(lines)
+
+
+def build_voice_prompt_and_greeting(profile: dict[str, Any] | None) -> tuple[str, str, str]:
+    """
+    Build (greeting, voice_system_prompt, stt_hint_prompt) from BusinessProfile
+    for live WhatsApp/Twilio phone calls.
+    """
+    prof = profile or {}
+    persona_name = str(prof.get("ai_persona_name") or "AI Assistant").strip()
+    business_name = str(prof.get("business_name") or "Our Business").strip()
+    persona_role = str(prof.get("ai_persona_role") or "Customer Consultant").strip()
+    persona_tone = str(prof.get("ai_persona_tone") or "warm, natural, and professional").strip()
+    description = str(prof.get("business_description") or "").strip()
+    custom_instructions = str(prof.get("ai_custom_instructions") or "").strip()
+    restrictions = str(prof.get("ai_restrictions") or "").strip()
+
+    if business_name and business_name not in ("Our Business", "Default Workspace"):
+        greeting = f"Hello! {persona_name} speaking from {business_name}. How can I help you today?"
+    else:
+        greeting = f"Hello! {persona_name} speaking. How can I help you today?"
+
+    prompt_parts = [
+        f"You are {persona_name} ({persona_role}) representing {business_name}.",
+        f"Tone: {persona_tone}.",
+        "You are speaking live on a phone call. Respond fast, warmly, naturally, and directly like a real human.",
+    ]
+    if description:
+        prompt_parts.append(f"Company background: {description}")
+    if custom_instructions:
+        prompt_parts.append(f"Custom instructions: {custom_instructions}")
+    if restrictions:
+        prompt_parts.append(
+            f"MANDATORY GUARDRAILS (HIGHEST PRIORITY): {restrictions}. "
+            f"Always refer to the company as {business_name} and obey every restriction above."
+        )
+    prompt_parts.append(
+        "CONVERSATION STYLE: "
+        "1. Answer the caller's exact question directly in 1 to 2 short spoken sentences (under 30 words). "
+        "2. Match the caller's language naturally (English, Hindi, Hinglish, Marathi, etc.). "
+        "3. No markdown, bullet lists, or robotic filler. "
+        "4. If unclear or cut off due to background noise, politely ask them to repeat briefly."
+    )
+
+    stt_hint = f"{persona_name}, {business_name}."
+    if description:
+        stt_hint += f" {description[:100]}"
+    stt_hint += " English or Hindi."
+
+    return greeting, " ".join(prompt_parts), stt_hint
+
+
+async def load_active_business_profile(
+    workspace_id: str | None = None,
+    phone_number_id: str | None = None,
+) -> dict[str, Any]:
+    """Load fresh BusinessProfile settings from PostgreSQL with safe defaults."""
+    from whatsapp_agent.database.models import WhatsAppAccount, Workspace
+    from whatsapp_agent.database.repositories.workspaces import WorkspaceRepository
+    from whatsapp_agent.database.session import _get_session_factory
+
+    profile: dict[str, Any] | None = None
+    try:
+        factory = _get_session_factory()
+        async with factory() as db:
+            repo = WorkspaceRepository(db)
+
+            if workspace_id:
+                try:
+                    ws_uuid = uuid.UUID(workspace_id)
+                    profile = await repo.get_business_profile(ws_uuid)
+                except Exception as e:
+                    logger.error("failed_to_load_business_profile", error=str(e))
+
+            if not profile and phone_number_id:
+                acc = (
+                    await db.execute(
+                        select(WhatsAppAccount).where(WhatsAppAccount.phone_number_id == phone_number_id)
+                    )
+                ).scalar_one_or_none()
+                if acc:
+                    profile = await repo.get_business_profile(acc.workspace_id)
+
+            if not profile:
+                default_ws = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
+                if default_ws:
+                    profile = await repo.get_business_profile(default_ws.id)
+    except Exception as e:
+        logger.debug("business_profile_db_unavailable_using_default", error=str(e))
+
+    return profile or dict(DEFAULT_BUSINESS_PROFILE)

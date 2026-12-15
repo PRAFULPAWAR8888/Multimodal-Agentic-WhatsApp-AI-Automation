@@ -21,7 +21,7 @@ logger = get_logger(__name__)
 
 # Moved LeadExtractionSchema to models/leads.py and _upsert_lead_in_db to lead_tools.py
 
-LEAD_SYSTEM_PROMPT = """You are {persona_name}, a lead qualification assistant for {business_name}.
+LEAD_SYSTEM_PROMPT = """{identity_and_guardrails}
 
 Your job is to analyze the customer's message and extract structured lead information.
 
@@ -72,12 +72,13 @@ async def lead_agent_node(state: AgentState) -> AgentState:
         return {**state, "response_text": "I didn't receive a message."}
 
     try:
+        from whatsapp_agent.agents.profile_context import build_identity_and_guardrails
+
         profile = state.get("business_profile") or {}
         llm = get_llm_provider()
         
         system_prompt = LEAD_SYSTEM_PROMPT.format(
-            persona_name=profile.get("ai_persona_name", "AI Assistant"),
-            business_name=profile.get("business_name", "our business"),
+            identity_and_guardrails=build_identity_and_guardrails(profile),
             question=effective_text,
             language=state.get("language_detected", "English")
         )

@@ -109,13 +109,7 @@ TOOLS: list[dict[str, Any]] = [
 
 # ── Agent Logic ───────────────────────────────────────────────────────────────
 
-CRM_SYSTEM_PROMPT = """You are {persona_name}, {persona_role} for {business_name}.
-Tone: {persona_tone}.
-Custom Company Instructions:
-{custom_instructions}
-
-Guardrails & Restrictions:
-{restrictions}
+CRM_SYSTEM_PROMPT = """{identity_and_guardrails}
 
 CURRENT CLIENT CONTEXT:
 - Verified Customer WhatsApp Phone Number: {customer_phone}
@@ -254,21 +248,24 @@ CRITICAL COMMUNICATION RULES:
 
 
 def _build_crm_prompt(state: AgentState) -> str:
-    profile = state.get("business_profile") or {}
-    emoji_instruction = (
-        "You MAY use relevant emojis." if profile.get("ai_use_emoji", True) else "Do NOT use emojis."
+    from whatsapp_agent.agents.profile_context import (
+        build_identity_and_guardrails,
+        format_emoji_instruction,
     )
+
+    profile = state.get("business_profile") or {}
     customer_phone = state.get("contact_wa_id") or "Unknown"
-    
+
     return CRM_SYSTEM_PROMPT.format(
-        persona_name=profile.get("ai_persona_name", "Anand Kumar"),
-        business_name=profile.get("business_name", "Associative"),
-        persona_role=profile.get("ai_persona_role", "Client & Talent Relations Coordinator"),
-        persona_tone=profile.get("ai_persona_tone", "professional, courteous, and concise"),
-        custom_instructions=profile.get("ai_custom_instructions", "Handle clients and job seekers efficiently."),
-        restrictions=profile.get("ai_restrictions", "Do not guarantee hiring decisions or fixed pricing."),
+        identity_and_guardrails=build_identity_and_guardrails(
+            profile,
+            default_persona="AI Assistant",
+            default_business="our business",
+            default_role="Client & Talent Relations Coordinator",
+        ),
+        business_name=profile.get("business_name", "our business"),
         language=state.get("language_detected", "en"),
-        emoji_instruction=emoji_instruction,
+        emoji_instruction=format_emoji_instruction(profile, default=True),
         customer_phone=customer_phone,
     )
 
