@@ -1,6 +1,5 @@
-import uuid
-from typing import Dict, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from typing import Dict, Optional
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from whatsapp_agent.security.dependencies import get_current_user
 from whatsapp_agent.database.models import User
@@ -46,7 +45,7 @@ async def trigger_outbound_campaign(
             request.ai_context or ""
         )
         
-        await arq_pool.close()
+        await arq_pool.aclose()
         
         logger.info("outbound_campaign_enqueued", job_id=job.job_id, type=request.campaign_type, phone=request.phone_number)
         return {"status": "enqueued", "job_id": job.job_id}

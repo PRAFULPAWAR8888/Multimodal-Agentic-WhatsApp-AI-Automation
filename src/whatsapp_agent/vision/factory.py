@@ -18,6 +18,9 @@ def get_vision_provider():
     elif provider_type == VisionProvider.QWEN:
         from whatsapp_agent.vision.qwen import QwenProvider
         _vision_provider_instance = QwenProvider()
+    elif provider_type == VisionProvider.OPENAI_VISION:
+        from whatsapp_agent.vision.openai_vision import OpenAIVisionProvider
+        _vision_provider_instance = OpenAIVisionProvider()
     else:
         raise VisionError(f"Unsupported vision provider: {provider_type}")
 

@@ -4,7 +4,6 @@ import uuid
 import httpx
 from datetime import datetime
 from loguru import logger
-from whatsapp_agent.config.settings import get_settings
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -37,7 +36,6 @@ async def validate_license_async() -> bool:
     Validate the application license key against a remote licensing server.
     Prevents unauthorized redistribution by tying the license to the Hardware ID.
     """
-    settings = get_settings()
     license_key = os.getenv("LICENSE_KEY", "")
     
     if not license_key:

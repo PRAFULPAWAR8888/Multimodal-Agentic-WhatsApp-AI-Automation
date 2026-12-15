@@ -13,9 +13,11 @@ Workers are stateless and idempotent. Any job can be retried safely.
 
 from __future__ import annotations
 
+import os
 import signal
 import sys
 from pathlib import Path
+from typing import Any
 
 # Ensure src/ is on the Python path when running directly
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -36,6 +38,7 @@ from whatsapp_agent.database.models.whatsapp import (
 from whatsapp_agent.database.models.agents import AgentRun, AgentRunStatus
 from sqlalchemy import select
 from whatsapp_agent.database.session import _get_session_factory
+from whatsapp_agent.workflows.main_workflow import get_workflow
 import uuid
 import time
 
@@ -135,18 +138,30 @@ async def process_whatsapp_webhook(ctx: dict, message_dict: dict, phone_number_i
         
         if msg_type == MessageType.AUDIO:
             modality = Modality.VOICE
-            media_id = message_dict.get("audio", {}).get("id")
-            is_voice = message_dict.get("audio", {}).get("voice", False)
+            audio_data = message_dict.get("audio") or {}
+            media_id = audio_data.get("id")
+            is_voice = bool(audio_data.get("voice", False))
         elif msg_type == MessageType.IMAGE:
             modality = Modality.IMAGE
-            media_id = message_dict.get("image", {}).get("id")
-            body = message_dict.get("image", {}).get("caption", "")
+            image_data = message_dict.get("image") or {}
+            media_id = image_data.get("id")
+            body = image_data.get("caption") or ""
         elif msg_type == MessageType.DOCUMENT:
             modality = Modality.DOCUMENT
-            media_id = message_dict.get("document", {}).get("id")
-            body = message_dict.get("document", {}).get("caption", "")
+            doc_data = message_dict.get("document") or {}
+            media_id = doc_data.get("id")
+            body = doc_data.get("caption") or ""
+        elif msg_type_str == "INTERACTIVE":
+            interactive_data = message_dict.get("interactive") or {}
+            button_reply = interactive_data.get("button_reply") or {}
+            list_reply = interactive_data.get("list_reply") or {}
+            body = button_reply.get("title") or list_reply.get("title") or ""
+        elif msg_type_str == "BUTTON":
+            button_data = message_dict.get("button") or {}
+            body = button_data.get("text") or button_data.get("payload") or ""
         else:
-            body = message_dict.get("text", {}).get("body", "")
+            text_data = message_dict.get("text") or {}
+            body = text_data.get("body") or ""
             
         msg = WhatsAppMessage(
             workspace_id=account.workspace_id,
@@ -172,7 +187,12 @@ async def process_whatsapp_webhook(ctx: dict, message_dict: dict, phone_number_i
         logger.info("webhook_message_persisted", message_id=str(msg.id))
         
         if conversation.status == ConversationStatus.ESCALATED or not conversation.ai_enabled:
-            logger.info("ai_paused_skipping_agent_run", conversation_id=str(conversation.id))
+            logger.warning(
+                "ai_paused_skipping_agent_run",
+                conversation_id=str(conversation.id),
+                status=str(conversation.status),
+                ai_enabled=conversation.ai_enabled,
+            )
             return
             
         # 5. Enqueue processing
@@ -245,8 +265,6 @@ async def process_voice_message(ctx: dict, message_id: str) -> None:
         if not msg.media_id:
             logger.error("voice_message_missing_media_id", message_id=message_id)
             return
-
-        workspace_id = str(msg.workspace_id)
 
         try:
             # 2. Download media
@@ -343,25 +361,36 @@ async def process_image_message(ctx: dict, message_id: str) -> None:
             # 1. Download image
             image_bytes = await provider.download_media(msg.media_id)
 
-            # 2. Extract Text via OCR
-            try:
-                ocr_text = await ocr.extract_text(image_bytes)
-                # Bounds checking for OCR to prevent token explosion
-                if len(ocr_text) > 2000:
-                    ocr_text = ocr_text[:2000] + "... [TRUNCATED]"
-            except Exception as e:
-                logger.warning("ocr_failed", error=str(e))
-                ocr_text = ""
+            import asyncio
 
-            # 3. Describe Image via VLM
-            try:
-                vlm_desc = await vlm.describe_image(image_bytes, "Describe this image in detail.")
-                # Bounds checking for VLM
-                if len(vlm_desc) > 1000:
-                    vlm_desc = vlm_desc[:1000] + "... [TRUNCATED]"
-            except Exception as e:
-                logger.warning("vlm_failed", error=str(e))
-                vlm_desc = "Image analysis failed."
+            caption_hint = f" User's caption/question: '{msg.body}'." if msg.body else ""
+            vision_prompt = (
+                "Describe this image in detail and transcribe all visible text, brand/company names, "
+                "addresses, ratings, contact details, or document fields." + caption_hint
+            )
+
+            async def _safe_ocr() -> str:
+                try:
+                    text = await asyncio.wait_for(ocr.extract_text(image_bytes), timeout=15.0)
+                    if len(text) > 2000:
+                        text = text[:2000] + "... [TRUNCATED]"
+                    return text
+                except Exception as e:
+                    logger.warning("ocr_failed_or_timed_out", error=str(e))
+                    return ""
+
+            async def _safe_vlm() -> str:
+                try:
+                    desc = await asyncio.wait_for(vlm.describe_image(image_bytes, vision_prompt), timeout=25.0)
+                    if len(desc) > 1500:
+                        desc = desc[:1500] + "... [TRUNCATED]"
+                    return desc
+                except Exception as e:
+                    logger.warning("vlm_failed", error=str(e))
+                    return ""
+
+            # 2 & 3. Run OCR and VLM concurrently
+            ocr_text, vlm_desc = await asyncio.gather(_safe_ocr(), _safe_vlm())
 
             # 4. Combine and Save
             analysis = []
@@ -370,7 +399,7 @@ async def process_image_message(ctx: dict, message_id: str) -> None:
             if ocr_text:
                 analysis.append(f"<OCR_TEXT>\n{ocr_text}\n</OCR_TEXT>")
 
-            msg.image_analysis = "\n\n".join(analysis)
+            msg.image_analysis = "\n\n".join(analysis) if analysis else ""
             await db.commit()
 
             logger.info("image_message_processed", message_id=message_id, has_ocr=bool(ocr_text))
@@ -472,14 +501,10 @@ async def run_agent(ctx: dict, agent_run_id: str) -> None:
         agent_run_id: UUID of the AgentRun to execute.
     """
     logger.info("running_agent", agent_run_id=agent_run_id)
-    
-    from whatsapp_agent.database.session import _get_session_factory
+
     from whatsapp_agent.database.models.agents import AgentRun, AgentRunStatus
     from whatsapp_agent.database.models.whatsapp import WhatsAppMessage, WhatsAppContact, MessageDirection
-    from whatsapp_agent.workflows.main_workflow import get_workflow
     from whatsapp_agent.core.governance import InputSizeGuard, ContextManager
-    from sqlalchemy import select
-    import uuid
     import time
     from datetime import datetime, timezone
 
@@ -527,13 +552,16 @@ async def run_agent(ctx: dict, agent_run_id: str) -> None:
         else:
             text_to_process = "Empty message"
 
-        # Check for newer messages from the same contact in this conversation to debounce
-        newer_msg_stmt = select(WhatsAppMessage).where(
-            WhatsAppMessage.conversation_id == message.conversation_id,
-            WhatsAppMessage.contact_id == message.contact_id,
-            WhatsAppMessage.timestamp > message.timestamp
-        ).limit(1)
-        newer_msg = (await db.execute(newer_msg_stmt)).scalar_one_or_none()
+        # Check for newer inbound messages from the same contact in this conversation to debounce
+        newer_msg = None
+        if message.timestamp is not None:
+            newer_msg_stmt = select(WhatsAppMessage).where(
+                WhatsAppMessage.conversation_id == message.conversation_id,
+                WhatsAppMessage.contact_id == message.contact_id,
+                WhatsAppMessage.direction == MessageDirection.INBOUND,
+                WhatsAppMessage.timestamp > message.timestamp
+            ).limit(1)
+            newer_msg = (await db.execute(newer_msg_stmt)).scalar_one_or_none()
         
         if newer_msg:
             logger.info("debouncing_agent_run", reason="newer_message_arrived", agent_run_id=agent_run_id)
@@ -558,14 +586,13 @@ async def run_agent(ctx: dict, agent_run_id: str) -> None:
 
         # 2. Context History Fetch
         # Get the last 20 messages for this conversation (before the current one)
+        history_stmt = select(WhatsAppMessage).where(
+            WhatsAppMessage.conversation_id == message.conversation_id
+        )
+        if message.timestamp is not None:
+            history_stmt = history_stmt.where(WhatsAppMessage.timestamp < message.timestamp)
         history_result = await db.execute(
-            select(WhatsAppMessage)
-            .where(
-                WhatsAppMessage.conversation_id == message.conversation_id,
-                WhatsAppMessage.timestamp < message.timestamp
-            )
-            .order_by(WhatsAppMessage.timestamp.desc())
-            .limit(20)
+            history_stmt.order_by(WhatsAppMessage.timestamp.desc()).limit(20)
         )
         recent_messages = history_result.scalars().all()
         
@@ -605,7 +632,7 @@ async def run_agent(ctx: dict, agent_run_id: str) -> None:
             "contact_wa_id": contact_wa_id,
             "contact_name": (getattr(contact, "name", None) or getattr(contact, "profile_name", None)) if contact else None,
             "raw_text": processed_text,
-            "transcription": transcription if guard_result.is_valid and guard_result.was_truncated == False else "",
+            "transcription": transcription if guard_result.is_valid and not guard_result.was_truncated else "",
             "image_analysis": message.image_analysis or "",
             "document_text": message.document_text or "",
             "input_modality": message.modality.value.lower() if message.modality else "text",
@@ -684,15 +711,21 @@ async def ingest_knowledge_source(ctx: dict, source_id: str) -> None:
         try:
             # 2. Extract text content
             text_content = ""
-            if source.source_type == KnowledgeSourceType.TEXT:
-                text_content = source.source_uri or ""
+            uri = source.source_uri or ""
+            if uri and os.path.isfile(uri):
+                with open(uri, "rb") as f:
+                    doc_bytes = f.read()
+                from whatsapp_agent.documents.parser import extract_document_text
+                text_content = await extract_document_text(doc_bytes, filename=uri)
+            elif source.source_type == KnowledgeSourceType.TEXT:
+                text_content = uri
             elif source.source_type == KnowledgeSourceType.WEBSITE:
                 import httpx
                 from bs4 import BeautifulSoup
                 # Robust URL fetching with redirects and User-Agent
                 async with httpx.AsyncClient(follow_redirects=True) as client:
                     resp = await client.get(
-                        source.source_uri or "", 
+                        uri,
                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
                     )
                     resp.raise_for_status()
@@ -700,7 +733,7 @@ async def ingest_knowledge_source(ctx: dict, source_id: str) -> None:
                     soup = BeautifulSoup(resp.text, "html.parser")
                     text_content = soup.get_text(separator="\n", strip=True)
             else:
-                text_content = f"Simulated content for {source.source_type.value}: {source.title}"
+                text_content = uri or source.title
             
             # 3. Chunk content
             splitter = RecursiveTextSplitter(chunk_size=512, chunk_overlap=64)
@@ -835,16 +868,17 @@ async def execute_outbound_campaign(ctx: dict[str, Any], phone_number: str, camp
     logger.info("executing_outbound_campaign", phone=phone_number, type=campaign_type)
     try:
         if campaign_type == "whatsapp_template":
+            from whatsapp_agent.whatsapp.providers.base import SendTextRequest
             from whatsapp_agent.whatsapp.providers.factory import get_whatsapp_provider
             wa = get_whatsapp_provider()
-            
+
             # Send standard WhatsApp text as proactive message
             # In a real setup, this would use a pre-approved WhatsApp Template
             message = f"Hello! {ai_context}"
             if template_name:
                 message = f"[{template_name}] {message}"
-                
-            await wa.send_text_message(phone_number, message)
+
+            await wa.send_text_message(SendTextRequest(to=phone_number, body=message))
             logger.info("outbound_whatsapp_sent", phone=phone_number)
             
         elif campaign_type == "voice_call":
@@ -914,6 +948,15 @@ async def startup(ctx: dict) -> None:
         )
     except Exception as e:
         logger.error("failed_to_init_mcp_servers", error=str(e))
+
+    # Pre-warm embedding model in background thread so first RAG query doesn't hit 4s timeout
+    try:
+        import asyncio
+        from whatsapp_agent.rag.embedding.sentence_transformers import get_embedding_provider
+        loop = asyncio.get_running_loop()
+        loop.run_in_executor(None, get_embedding_provider()._get_model)
+    except Exception as e:
+        logger.warning("embedding_warmup_skipped", error=str(e))
 
 
 async def shutdown(ctx: dict) -> None:

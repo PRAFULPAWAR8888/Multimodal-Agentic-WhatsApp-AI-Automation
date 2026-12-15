@@ -62,8 +62,10 @@ class InboundMessage(BaseModel):
     document: DocumentContent | None = None
     location: LocationContent | None = None
     reaction: ReactionContent | None = None
+    interactive: dict[str, Any] | None = None
+    button: dict[str, Any] | None = None
 
-    model_config = {'populate_by_name': True}
+    model_config = {'populate_by_name': True, 'extra': 'allow'}
 
     @property
     def timestamp_dt(self) -> datetime:
@@ -75,9 +77,12 @@ class InboundMessage(BaseModel):
 
     @property
     def media_id(self) -> str | None:
-        if self.audio: return self.audio.id
-        if self.image: return self.image.id
-        if self.document: return self.document.id
+        if self.audio:
+            return self.audio.id
+        if self.image:
+            return self.image.id
+        if self.document:
+            return self.document.id
         return None
 
 class MessageStatusUpdate(BaseModel):

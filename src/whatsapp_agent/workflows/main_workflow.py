@@ -113,22 +113,26 @@ async def load_business_profile_node(state: AgentState) -> AgentState:
     if not workspace_id:
         return state
 
-    factory = _get_session_factory()
-    async with factory() as db:
-        repo = WorkspaceRepository(db)
-        try:
-            ws_uuid = uuid.UUID(workspace_id)
-            profile = await repo.get_business_profile(ws_uuid)
-        except Exception as e:
-            logger.error("failed_to_load_business_profile", error=str(e))
-            profile = None
+    profile = None
+    try:
+        factory = _get_session_factory()
+        async with factory() as db:
+            repo = WorkspaceRepository(db)
+            try:
+                ws_uuid = uuid.UUID(workspace_id)
+                profile = await repo.get_business_profile(ws_uuid)
+            except Exception as e:
+                logger.error("failed_to_load_business_profile", error=str(e))
+                profile = None
 
-        if not profile:
-            from sqlalchemy import select
-            from whatsapp_agent.database.models import Workspace
-            default_ws = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
-            if default_ws:
-                profile = await repo.get_business_profile(default_ws.id)
+            if not profile:
+                from sqlalchemy import select
+                from whatsapp_agent.database.models import Workspace
+                default_ws = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
+                if default_ws:
+                    profile = await repo.get_business_profile(default_ws.id)
+    except Exception as e:
+        logger.debug("business_profile_db_unavailable_using_default", error=str(e))
 
     if not profile:
         profile = {
@@ -168,10 +172,10 @@ async def retrieve_context_node(state: AgentState) -> AgentState:
     if not workspace_id or not query:
         return {**state, "rag_context": []}
 
-    factory = _get_session_factory()
     chunks = []
     try:
         import asyncio
+        factory = _get_session_factory()
         async with factory() as db:
             retriever = VectorRetriever(db)
             chunks = await asyncio.wait_for(
@@ -266,45 +270,47 @@ async def send_response_node(state: AgentState) -> AgentState:
             SendTextRequest(to=contact_wa_id, body=response_text)
         )
         
-        # Persist outbound message to database
+        # Persist outbound message to database when DB is initialized
         from whatsapp_agent.database.session import _get_session_factory
         from whatsapp_agent.database.models.whatsapp import WhatsAppMessage, MessageDirection, MessageType, MessageStatus, Modality
         from sqlalchemy import select
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        factory = _get_session_factory()
-        async with factory() as db:
-            # We need the conversation_id and account_id which we can get from the inbound message_id
-            message_id_str = state.get("message_id")
-            if message_id_str:
+        message_id_str = state.get("message_id")
+        if message_id_str:
+            try:
                 import uuid
                 msg_uuid = uuid.UUID(message_id_str)
-                inbound_msg = (await db.execute(select(WhatsAppMessage).where(WhatsAppMessage.id == msg_uuid))).scalar_one_or_none()
-                if inbound_msg:
-                    outbound_msg = WhatsAppMessage(
-                        workspace_id=inbound_msg.workspace_id,
-                        conversation_id=inbound_msg.conversation_id,
-                        account_id=inbound_msg.account_id,
-                        contact_id=inbound_msg.contact_id,
-                        wamid=result.message_id or f"mock-outbound-{uuid.uuid4()}",
-                        direction=MessageDirection.OUTBOUND,
-                        message_type=MessageType.TEXT,
-                        modality=Modality.TEXT,
-                        body=response_text,
-                        status=MessageStatus.SENT,
-                        timestamp=datetime.now()
-                    )
-                    db.add(outbound_msg)
-                    
-                    # Update conversation metrics
-                    from whatsapp_agent.database.models.whatsapp import WhatsAppConversation
-                    conv = (await db.execute(select(WhatsAppConversation).where(WhatsAppConversation.id == inbound_msg.conversation_id))).scalar_one_or_none()
-                    if conv:
-                        conv.message_count += 1
-                        conv.ai_message_count += 1
-                        conv.last_message_at = outbound_msg.timestamp
-                        
-                    await db.commit()
+                factory = _get_session_factory()
+                async with factory() as db:
+                    inbound_msg = (await db.execute(select(WhatsAppMessage).where(WhatsAppMessage.id == msg_uuid))).scalar_one_or_none()
+                    if inbound_msg:
+                        outbound_msg = WhatsAppMessage(
+                            workspace_id=inbound_msg.workspace_id,
+                            conversation_id=inbound_msg.conversation_id,
+                            account_id=inbound_msg.account_id,
+                            contact_id=inbound_msg.contact_id,
+                            wamid=result.message_id or f"mock-outbound-{uuid.uuid4()}",
+                            direction=MessageDirection.OUTBOUND,
+                            message_type=MessageType.TEXT,
+                            modality=Modality.TEXT,
+                            body=response_text,
+                            status=MessageStatus.SENT,
+                            timestamp=datetime.now()
+                        )
+                        db.add(outbound_msg)
+
+                        # Update conversation metrics
+                        from whatsapp_agent.database.models.whatsapp import WhatsAppConversation
+                        conv = (await db.execute(select(WhatsAppConversation).where(WhatsAppConversation.id == inbound_msg.conversation_id))).scalar_one_or_none()
+                        if conv:
+                            conv.message_count += 1
+                            conv.ai_message_count += 1
+                            conv.last_message_at = outbound_msg.timestamp
+
+                        await db.commit()
+            except Exception as db_exc:
+                logger.debug("outbound_message_persist_skipped", error=str(db_exc))
 
         logger.info(
             "response_sent_and_persisted",

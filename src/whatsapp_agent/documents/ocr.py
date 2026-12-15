@@ -31,9 +31,15 @@ def _load_paddleocr():
         logger.info("loading_paddleocr_model")
         start = time.monotonic()
         
-        # use_angle_cls=True to automatically rotate images
-        # lang="en" for English (can be extended)
-        ocr = PaddleOCR(use_angle_cls=True, lang="en")
+        # Disable oneDNN/MKLDNN and heavy document-unwarping preprocessors on CPU
+        # to avoid Windows PIR ConvertPirAttribute2RuntimeAttribute crash and speed up OCR.
+        ocr = PaddleOCR(
+            use_textline_orientation=True,
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            enable_mkldnn=False,
+            lang="en",
+        )
         
         logger.info("paddleocr_model_loaded", latency_ms=round((time.monotonic() - start) * 1000))
         return ocr
@@ -78,15 +84,19 @@ class PaddleOCRProvider:
                 img_array = np.array(image)
                 
                 ocr = _load_paddleocr()
-                result = ocr.ocr(img_array)
-                
-                # Result format: [[[[x,y],...], (text, confidence)], ...]
+                result = ocr.predict(img_array) if hasattr(ocr, "predict") else ocr.ocr(img_array)
+
+                # Support both PaddleOCR 3.x dict output (rec_texts) and 2.x list output
                 extracted_lines = []
-                if result and result[0]:
-                    for line in result[0]:
-                        text = line[1][0]
-                        extracted_lines.append(text)
-                        
+                if result:
+                    for item in result:
+                        if isinstance(item, dict) and "rec_texts" in item:
+                            extracted_lines.extend(str(t) for t in (item.get("rec_texts") or []) if t)
+                        elif isinstance(item, list):
+                            for line in item:
+                                if isinstance(line, (list, tuple)) and len(line) > 1 and line[1]:
+                                    extracted_lines.append(str(line[1][0]))
+
                 return "\n".join(extracted_lines)
 
             text = await loop.run_in_executor(None, _run_ocr)

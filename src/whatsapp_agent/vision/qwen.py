@@ -80,5 +80,10 @@ class QwenProvider:
             return description
 
         except Exception as exc:
-            logger.error("qwen_description_error", error=str(exc), exc_info=exc)
-            raise VisionError(f"Vision description failed: {exc}") from exc
+            logger.warning("qwen_description_error_trying_openai_fallback", error=str(exc))
+            try:
+                from whatsapp_agent.vision.openai_vision import OpenAIVisionProvider
+                return await OpenAIVisionProvider().describe_image(image_bytes, prompt)
+            except Exception as fallback_exc:
+                logger.error("qwen_and_fallback_vision_failed", error=str(fallback_exc), exc_info=fallback_exc)
+                raise VisionError(f"Vision description failed: {exc}") from exc

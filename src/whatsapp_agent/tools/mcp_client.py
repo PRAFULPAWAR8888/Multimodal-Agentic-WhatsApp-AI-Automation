@@ -45,15 +45,19 @@ class MCPClientManager:
             
             for tool in mcp_tools.tools:
                 # Wrap the MCP call in a local async function
-                async def mcp_tool_wrapper(tool_name=tool.name, session=session, **kwargs) -> dict[str, Any]:
+                async def mcp_tool_wrapper(tool_name=tool.name, session=session, **kwargs) -> Any:
                     logger.debug("mcp_tool_executing", server_name=server_name, tool=tool_name)
                     result = await session.call_tool(tool_name, arguments=kwargs)
-                    # Convert CallToolResult to a dict or string
+                    # Convert CallToolResult preserving multi-item list responses
                     if result.content and len(result.content) > 0:
-                        if hasattr(result.content[0], "text"):
-                            return result.content[0].text
-                        return str(result.content)
-                    return ""
+                        if len(result.content) == 1:
+                            item = result.content[0]
+                            return item.text if hasattr(item, "text") else str(item)
+                        return [
+                            item.text if hasattr(item, "text") else str(item)
+                            for item in result.content
+                        ]
+                    return []
 
                 # Register it in the native ToolRegistry
                 default_registry.register(

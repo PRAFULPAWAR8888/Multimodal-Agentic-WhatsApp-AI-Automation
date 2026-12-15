@@ -26,7 +26,7 @@ class KnowledgeService:
         await self.db.commit()
         await self.db.refresh(source)
         
-        await self.redis_pool.enqueue_job("ingest_knowledge_source", {}, str(source_id))
+        await self.redis_pool.enqueue_job("ingest_knowledge_source", str(source_id))
         return source
 
     async def upload_document(self, file: UploadFile, title: str | None, workspace_id: uuid.UUID) -> KnowledgeSource:
@@ -57,5 +57,5 @@ class KnowledgeService:
         await self.db.commit()
         await self.db.refresh(source)
         
-        await self.redis_pool.enqueue_job("ingest_knowledge_source", {}, str(source_id))
+        await self.redis_pool.enqueue_job("ingest_knowledge_source", str(source_id))
         return source

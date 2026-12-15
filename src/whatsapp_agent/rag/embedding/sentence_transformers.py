@@ -63,7 +63,10 @@ def _load_model() -> "SentenceTransformer":
     )
     start = time.monotonic()
 
-    model = SentenceTransformer(model_name, device="cpu")
+    try:
+        model = SentenceTransformer(model_name, device="cpu", local_files_only=True)
+    except Exception:
+        model = SentenceTransformer(model_name, device="cpu")
 
     load_time = round((time.monotonic() - start) * 1000)
     logger.info(
@@ -132,14 +135,13 @@ class SentenceTransformerEmbedding:
 
         start = time.monotonic()
         try:
-            model = self._get_model()
-
-            # Run in thread pool to avoid blocking event loop
+            # Load and run encoding in thread pool so asyncio.wait_for timeouts work
+            # and the event loop never blocks during cold-start model load.
             import asyncio
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             embeddings = await loop.run_in_executor(
                 None,
-                lambda: model.encode(
+                lambda: self._get_model().encode(
                     clean_texts,
                     batch_size=32,
                     convert_to_numpy=True,

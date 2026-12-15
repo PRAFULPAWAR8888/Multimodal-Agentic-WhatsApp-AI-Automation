@@ -96,7 +96,7 @@ async def upsert_lead_record(
             arq_pool = await create_pool(redis_settings)
             
             await arq_pool.enqueue_job("sync_lead_to_crm", lead_id)
-            await arq_pool.close()
+            await arq_pool.aclose()
             
             logger.info("enqueued_lead_sync_to_crm", lead_id=lead_id)
 

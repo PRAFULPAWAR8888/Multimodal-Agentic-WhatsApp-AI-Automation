@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
 import uuid
 from typing import List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from datetime import datetime
 
 from whatsapp_agent.database.session import get_db_session
@@ -34,8 +34,7 @@ class ConversationResponse(BaseModel):
     last_message_at: Optional[datetime]
     escalation_reason: Optional[str]
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class MessageResponse(BaseModel):
     id: uuid.UUID
@@ -46,8 +45,7 @@ class MessageResponse(BaseModel):
     status: str
     is_voice_note: bool
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class ReplyRequest(BaseModel):
     body: str
@@ -188,7 +186,8 @@ async def send_human_reply(
             if getattr(res, "message_id", None):
                 new_msg.wamid = res.message_id
     except Exception as e:
-        pass
+        from whatsapp_agent.observability.logging import get_logger
+        get_logger(__name__).error("manual_whatsapp_reply_failed", conversation_id=str(conversation_id), error=str(e))
 
     await db.commit()
     return {"status": "sent", "wamid": new_msg.wamid}

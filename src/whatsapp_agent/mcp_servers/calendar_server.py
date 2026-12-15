@@ -12,7 +12,7 @@ async def get_availability(date: str) -> list[str]:
     return await calendar.get_availability(date)
 
 @mcp.tool()
-async def book_appointment(date: str, time: str, name: str, phone: str) -> bool:
+async def book_appointment(date: str, time: str, name: str, phone: str) -> dict[str, Any]:
     """Book an appointment for a specific date and time."""
     calendar = get_calendar_provider()
     return await calendar.book_appointment(date, time, name, phone)

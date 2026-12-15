@@ -17,7 +17,7 @@ class StrapiCMSProvider:
             "Accept": "application/json"
         } if self.api_token else {"Accept": "application/json"}
 
-    async def get_faqs(self, query: str = None) -> List[Dict[str, Any]]:
+    async def get_faqs(self, query: Optional[str] = None) -> List[Dict[str, Any]]:
         """Fetch FAQs from Strapi. Optionally filter by query."""
         url = f"{self.base_url}/api/faqs"
         params = {"populate": "*"}
@@ -47,7 +47,7 @@ class StrapiCMSProvider:
                 {"id": 2, "question": "How do I track my order?", "answer": "You can track your order using the link sent via WhatsApp."}
             ]
 
-    async def get_product_catalog(self, category: str = None) -> List[Dict[str, Any]]:
+    async def get_product_catalog(self, category: Optional[str] = None) -> List[Dict[str, Any]]:
         """Fetch product catalog and pricing from Strapi."""
         url = f"{self.base_url}/api/products"
         params = {"populate": "*"}

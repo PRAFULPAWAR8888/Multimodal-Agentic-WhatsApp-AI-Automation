@@ -11,7 +11,6 @@ Provides:
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -32,35 +31,41 @@ from whatsapp_agent.database.session import get_db_session
 @pytest.fixture(scope="session", autouse=True)
 def override_settings() -> AppSettings:
     """
-    Override application settings for the test session.
-    Uses an in-memory SQLite database so tests don't need a real PostgreSQL instance.
+    Override application settings for the test session cleanly without .env bleed-through.
     """
     import os
 
-    os.environ.setdefault("SECRET_KEY", "test-secret-key-at-least-32-characters-long")
-    os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@localhost:5432/test_whatsapp_agent")
-    os.environ.setdefault("REDIS_URL", "redis://localhost:6379/1")
-    os.environ.setdefault("APP_ENV", "testing")
-    os.environ.setdefault("WHATSAPP_PROVIDER", "mock")
-    os.environ.setdefault("CRM_PROVIDER", "mock")
-    os.environ.setdefault("LLM_PROVIDER", "openai")
+    os.environ["SECRET_KEY"] = os.environ.get("SECRET_KEY", "test-secret-key-at-least-32-characters-long")
+    os.environ["APP_ENV"] = "testing"
+    os.environ["WHATSAPP_PROVIDER"] = "mock"
+    os.environ["CRM_PROVIDER"] = "mock"
+    os.environ["CALENDAR_PROVIDER"] = "mock"
+    os.environ["LLM_PROVIDER"] = "openai"
+    os.environ["VISION_PROVIDER"] = "moondream"
+    os.environ["WHATSAPP_WEBHOOK_VERIFY_TOKEN"] = "test_verify_token"
     os.environ.setdefault("OPENAI_API_KEY", "sk-test-fake-key-for-testing")
+    os.environ.setdefault("REDIS_URL", "redis://localhost:6379/1")
+
+    # Derive test DB URL from .env DATABASE_URL if not set, otherwise default to local Docker Postgres
+    if "TEST_DATABASE_URL" not in os.environ and "DATABASE_URL" not in os.environ:
+        try:
+            get_settings.cache_clear()
+            env_db = str(get_settings().database_url)
+            base, db_name = env_db.rsplit("/", 1)
+            if db_name == "whatsapp_agent":
+                os.environ["DATABASE_URL"] = f"{base}/test_whatsapp_agent"
+        except Exception:
+            pass
+    os.environ.setdefault(
+        "DATABASE_URL",
+        "postgresql+asyncpg://whatsapp_agent:password@localhost:5433/test_whatsapp_agent",
+    )
 
     # Clear the settings cache to pick up test env vars
     get_settings.cache_clear()
     settings = get_settings()
     return settings
 
-
-# ── Async Event Loop ───────────────────────────────────────────────────────────
-
-@pytest.fixture(scope="session")
-def event_loop_policy() -> asyncio.DefaultEventLoopPolicy:
-    """Use the default asyncio event loop policy."""
-    return asyncio.DefaultEventLoopPolicy()
-
-
-# ── Test Database ──────────────────────────────────────────────────────────────
 
 @pytest_asyncio.fixture(scope="session")
 async def test_engine() -> AsyncGenerator[Any, None]:
@@ -71,15 +76,12 @@ async def test_engine() -> AsyncGenerator[Any, None]:
     falls back to the DATABASE_URL with a '_test' suffix.
     """
     import os
-    test_db_url = os.getenv(
-        "TEST_DATABASE_URL",
-        os.getenv("DATABASE_URL", "").replace(
-            "/whatsapp_agent", "/whatsapp_agent_test"
-        ),
-    )
+    test_db_url = os.getenv("TEST_DATABASE_URL") or os.getenv("DATABASE_URL", "")
     engine = create_async_engine(test_db_url, echo=False)
 
     async with engine.begin() as conn:
+        from sqlalchemy import text
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         # Import all models to register with Base.metadata
         import whatsapp_agent.database.models  # noqa: F401
         await conn.run_sync(Base.metadata.create_all)
@@ -103,6 +105,12 @@ async def db_session(test_engine: Any) -> AsyncGenerator[AsyncSession, None]:
         async with session.begin():
             yield session
             await session.rollback()
+
+
+@pytest_asyncio.fixture
+async def db(db_session: AsyncSession) -> AsyncSession:
+    """Alias fixture for tests requesting `db` instead of `db_session`."""
+    return db_session
 
 
 # ── HTTP Test Client ───────────────────────────────────────────────────────────

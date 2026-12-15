@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr
 from sqlalchemy import desc, func, select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,8 +50,7 @@ class LeadResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LeadCreate(BaseModel):
@@ -377,7 +376,7 @@ async def sync_lead_to_crm(
     try:
         if lead.crm_contact_id:
             # Update existing lead in CRM
-            success = await crm.update_lead(
+            await crm.update_lead(
                 lead_id=lead.crm_contact_id,
                 name=lead.name,
                 email=lead.email,

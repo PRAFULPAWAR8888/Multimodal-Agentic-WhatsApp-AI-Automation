@@ -52,20 +52,69 @@ class GoogleCalendarProvider(CalendarProvider):
                 return None
         return creds
 
+    def _ensure_credentials(self) -> Credentials | None:
+        """Return valid credentials, reloading from disk if newly authorized."""
+        if not self.creds or not self.creds.valid:
+            self.creds = self._get_credentials()
+        return self.creds
+
+    def _parse_start_dt(self, date_str: str, time_str: str) -> datetime.datetime:
+        cleaned_time = time_str.strip().upper()
+        for fmt in ("%Y-%m-%d %I:%M %p", "%Y-%m-%d %I %p", "%Y-%m-%d %H:%M"):
+            try:
+                return datetime.datetime.strptime(f"{date_str} {cleaned_time}", fmt)
+            except ValueError:
+                continue
+        raise ValueError(f"Unsupported date/time format: {date_str} {time_str}")
+
     async def get_availability(self, date_str: str) -> list[str]:
-        """
-        Get available time slots for a specific date (Mocked implementation returning 9-5).
-        In a real app, this would use FreeBusy query.
-        """
-        if not self.creds:
+        """Get available time slots for a specific date using Google Calendar events."""
+        standard_slots = [
+            "09:00 AM", "10:00 AM", "11:00 AM",
+            "01:00 PM", "02:00 PM", "03:00 PM", "04:00 PM",
+        ]
+        creds = self._ensure_credentials()
+        if not creds:
             logger.warning("google_calendar_not_authenticated")
-            return ["10:00 AM", "02:00 PM"] # fallback
-            
+            return []
+
         try:
-            service = build("calendar", "v3", credentials=self.creds)
-            # Basic fallback for MVP: Just return fixed slots
-            # Ideal: Use service.freebusy().query(...) to get actual free slots
-            return ["09:00 AM", "11:00 AM", "02:00 PM", "04:00 PM"]
+            service = build("calendar", "v3", credentials=creds)
+            day = datetime.datetime.strptime(date_str, "%Y-%m-%d")
+            time_min = day.strftime("%Y-%m-%dT00:00:00+05:30")
+            time_max = day.strftime("%Y-%m-%dT23:59:59+05:30")
+
+            events_result = service.events().list(
+                calendarId="primary",
+                timeMin=time_min,
+                timeMax=time_max,
+                singleEvents=True,
+                orderBy="startTime",
+            ).execute()
+
+            items = events_result.get("items", [])
+            if not items:
+                return standard_slots
+
+            parsed_busy = []
+            for item in items:
+                if item.get("transparency") == "transparent":
+                    continue
+                start_raw = item.get("start", {}).get("dateTime")
+                end_raw = item.get("end", {}).get("dateTime")
+                if not start_raw or not end_raw:
+                    continue
+                b_start = datetime.datetime.fromisoformat(start_raw).replace(tzinfo=None)
+                b_end = datetime.datetime.fromisoformat(end_raw).replace(tzinfo=None)
+                parsed_busy.append((b_start, b_end))
+
+            available = []
+            for slot in standard_slots:
+                s_start = datetime.datetime.strptime(f"{date_str} {slot}", "%Y-%m-%d %I:%M %p")
+                s_end = s_start + datetime.timedelta(hours=1)
+                if not any(s_start < b_end and s_end > b_start for b_start, b_end in parsed_busy):
+                    available.append(slot)
+            return available
         except Exception as e:
             logger.error("get_availability_failed", error=str(e))
             return []
@@ -74,17 +123,16 @@ class GoogleCalendarProvider(CalendarProvider):
         self, date_str: str, time_str: str, name: str, phone: str, **kwargs: Any
     ) -> dict[str, Any]:
         """Book an appointment by creating an event with a Google Meet link."""
-        if not self.creds:
+        creds = self._ensure_credentials()
+        if not creds:
             logger.error("google_calendar_not_authenticated_cannot_book")
-            return {"success": False, "error": "Not authenticated"}
+            return {"success": False, "error": "Google Calendar is not authenticated. Re-login via /api/v1/calendar/google/login."}
 
         try:
-            service = build("calendar", "v3", credentials=self.creds)
+            service = build("calendar", "v3", credentials=creds)
 
-            # Parse date_str (YYYY-MM-DD) and time_str (e.g., 10:00 AM)
-            dt_str = f"{date_str} {time_str}"
-            start_dt = datetime.datetime.strptime(dt_str, "%Y-%m-%d %I:%M %p")
-            end_dt = start_dt + datetime.timedelta(hours=1) # 1 hour duration
+            start_dt = self._parse_start_dt(date_str, time_str)
+            end_dt = start_dt + datetime.timedelta(hours=1)
             tz = "Asia/Kolkata"
 
             event = {
@@ -107,11 +155,11 @@ class GoogleCalendarProvider(CalendarProvider):
             }
 
             event = service.events().insert(
-                calendarId="primary", 
-                body=event, 
+                calendarId="primary",
+                body=event,
                 conferenceDataVersion=1
             ).execute()
-            
+
             meet_link = event.get("hangoutLink")
             if not meet_link:
                 entry_points = event.get("conferenceData", {}).get("entryPoints", [])

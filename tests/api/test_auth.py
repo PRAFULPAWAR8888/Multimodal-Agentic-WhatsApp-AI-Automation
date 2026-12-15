@@ -70,7 +70,7 @@ async def test_login_wrong_password(client: AsyncClient, db: AsyncSession):
         "password": "WrongPassword123!"
     })
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
-    assert response.json()["detail"] == "Invalid email or password"
+    assert response.json()["message"] == "Invalid email or password"
 
 async def test_login_unknown_email(client: AsyncClient):
     response = await client.post("/api/v1/auth/login", json={
@@ -78,7 +78,7 @@ async def test_login_unknown_email(client: AsyncClient):
         "password": "Password123!"
     })
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
-    assert response.json()["detail"] == "Invalid email or password"
+    assert response.json()["message"] == "Invalid email or password"
 
 async def test_refresh_token_success(client: AsyncClient, db: AsyncSession):
     register_res = await client.post("/api/v1/auth/register", json={

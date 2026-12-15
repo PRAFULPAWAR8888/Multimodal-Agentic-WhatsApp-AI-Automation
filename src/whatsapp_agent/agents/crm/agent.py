@@ -366,10 +366,11 @@ async def crm_agent_node(state: AgentState) -> AgentState:
             
             for tc in tool_calls:
                 fn_name = tc.get("function", {}).get("name")
+                args: dict[str, Any] = {}
                 try:
                     args = json.loads(tc.get("function", {}).get("arguments", "{}"))
                 except json.JSONDecodeError:
-                    args: dict[str, Any] = {}
+                    args = {}
                     
                 logger.info("executing_crm_tool", tool=fn_name, args=args)
                 tools_executed = True

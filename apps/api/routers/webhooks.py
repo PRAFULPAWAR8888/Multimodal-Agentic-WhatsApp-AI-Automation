@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
@@ -59,7 +60,18 @@ async def enqueue_webhook_processing(
         await redis_pool.enqueue_job("process_whatsapp_webhook", message.model_dump(), phone_number_id)
         logger.info("enqueued_webhook_processing", message_id=message.id, type=message.type)
     else:
-        logger.warning("redis_pool_missing_could_not_enqueue_webhook")
+        logger.warning("redis_pool_missing_attempting_direct_pool", message_id=message.id)
+        try:
+            from arq import create_pool
+            from arq.connections import RedisSettings
+            fallback_pool = await create_pool(RedisSettings.from_dsn(str(get_settings().redis_url)))
+            try:
+                await fallback_pool.enqueue_job("process_whatsapp_webhook", message.model_dump(), phone_number_id)
+                logger.info("enqueued_webhook_processing_fallback", message_id=message.id, type=message.type)
+            finally:
+                await fallback_pool.aclose()
+        except Exception as exc:
+            logger.error("redis_pool_fallback_failed", message_id=message.id, error=str(exc))
 
 
 @router.get("", response_model=str, response_class=Response)
@@ -77,7 +89,8 @@ async def verify_webhook(
         token_length=len(hub_verify_token) if hub_verify_token else 0,
     )
 
-    if hub_mode == "subscribe" and hub_verify_token == settings.whatsapp_webhook_verify_token:
+    current_settings = get_settings()
+    if hub_mode == "subscribe" and hub_verify_token == current_settings.whatsapp_webhook_verify_token:
         logger.info("webhook_verification_success")
         return Response(content=hub_challenge, media_type="text/plain", status_code=status.HTTP_200_OK)
 
@@ -122,7 +135,8 @@ async def handle_webhook(
         )
 
     # 5. Extract phone_number_id with fallback to settings
-    phone_number_id = payload.phone_number_id or settings.whatsapp_phone_number_id or os.getenv("WHATSAPP_PHONE_NUMBER_ID")
+    current_settings = get_settings()
+    phone_number_id = payload.phone_number_id or current_settings.whatsapp_phone_number_id or os.getenv("WHATSAPP_PHONE_NUMBER_ID")
     
     redis_pool = getattr(request.app.state, "redis_pool", None)
     

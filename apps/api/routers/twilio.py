@@ -11,7 +11,6 @@ from loguru import logger
 
 from whatsapp_agent.voice.stt.faster_whisper import get_stt_provider
 from whatsapp_agent.voice.tts.piper_tts import get_tts_provider
-from whatsapp_agent.workflows.main_workflow import get_workflow
 
 router = APIRouter()
 
@@ -47,7 +46,6 @@ async def twilio_media_stream(websocket: WebSocket):
     # Providers
     stt = get_stt_provider()
     tts = get_tts_provider()
-    workflow = get_workflow()
     
     workspace_id = "00000000-0000-0000-0000-000000000001"
     try:

@@ -6,13 +6,20 @@ from whatsapp_agent.agents.state import AgentState
 
 @pytest.fixture(autouse=True)
 def setup_mock_env():
+    import whatsapp_agent.agents.llm_provider as lp
+    from whatsapp_agent.agents.llm_provider import MockLLMProvider
+
     settings = get_settings()
-    settings.llm_provider = "mock"  # Forces MockLLMProvider
-    
-    # Also we don't want send_response_node to actually call WhatsApp API.
-    # It uses WhatsAppProvider.MOCK by default in tests due to settings,
-    # but we can just let it run. Mock provider will just log.
+    prev_llm = settings.llm_provider
+    prev_wa = settings.whatsapp_provider
+    prev_provider = lp._llm_provider
+
     settings.whatsapp_provider = "mock"
+    lp._llm_provider = MockLLMProvider()
+    yield
+    settings.llm_provider = prev_llm
+    settings.whatsapp_provider = prev_wa
+    lp._llm_provider = prev_provider
 
 @pytest.mark.asyncio
 async def test_knowledge_qa_flow():

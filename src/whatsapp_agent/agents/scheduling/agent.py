@@ -80,10 +80,10 @@ CRITICAL RULES:
 2. {emoji_instruction}
 3. If the user wants to book an appointment but hasn't specified a date, ask them what date works for them.
 4. When they give a date (or confirm a suggested date like 'tomorrow', 'yes' to a date suggested by the assistant), USE THE `get_availability` TOOL to check the calendar. DO NOT invent available times.
-5. Once you have the available times, if they already requested a specific time (e.g., '1 pm') in the conversation and that time is available, proceed to book it using the `book_appointment` tool. Otherwise, list the available times to the user and ask them to choose one.
+5. Once you have the available times, if they already requested a specific time (e.g., '10:00 AM', '1 pm') in the conversation and that time is available, IMMEDIATELY call `book_appointment` in the SAME turn using the EXACT date and EXACT requested time from the customer (do NOT substitute a different available slot like '09:00 AM' when their requested slot is available). Otherwise, list the available times to the user and ask them to choose one.
 6. When booking, use the customer's name from Customer Information or the conversation history. If unknown, ask for their name.
-7. Confirm the booking only after the tool returns success, and MUST SHARE the `meet_link` provided in the tool response.
-8. If the tool returns failure (e.g., slot already taken), apologize and offer alternative slots using the `get_availability` tool.
+7. Confirm the booking only after `book_appointment` returns `success: true`. Report the exact booked date and time, and ALWAYS include the exact `meet_link` as a plain raw URL (e.g., https://meet.google.com/xxx-xxxx-xxx) — do NOT wrap it in Markdown `[text](url)` syntax.
+8. If the tool returns failure (e.g., slot already taken or calendar not authenticated), clearly inform the user and offer alternative slots using `get_availability` (or offer a team callback if calendar auth failed).
 
 Do NOT confirm an appointment without calling the `book_appointment` tool.
 """
@@ -124,10 +124,10 @@ async def scheduling_agent_node(state: AgentState) -> AgentState:
     system_prompt = _build_scheduling_prompt(state)
     effective_text = state.get("effective_text") or state.get("raw_text") or ""
     
-    conversation_history = state.get("conversation_history", [])
+    conversation_history = list(state.get("conversation_history", []))
 
-    # The agent loop handles up to 3 tool calls in a single turn
-    max_loops = 3
+    # Handle availability check -> booking -> final reply in one turn
+    max_loops = 5
     current_message = effective_text
     
     for _ in range(max_loops):
@@ -179,13 +179,16 @@ async def scheduling_agent_node(state: AgentState) -> AgentState:
                 except Exception as exc:
                     tool_results_content.append(f"Tool {fn_name} unexpected error: {exc}")
 
-            # Append the LLM's tool-calling request to the history so it knows what it did
-            # To keep it simple, we just inject the results as a system/user observation for the next loop
+            # Append tool observation and instruct LLM whether to make the next tool call (e.g. book_appointment)
             conversation_history.append({"role": "user", "content": current_message})
-            conversation_history.append({"role": "assistant", "content": "I am checking the calendar now..."})
-            
-            # The new message is the result of the tool execution
-            current_message = "OBSERVATION from tools:\n" + "\n".join(tool_results_content) + "\nNow continue the conversation based on this information."
+            conversation_history.append({"role": "assistant", "content": "Executed calendar tool."})
+
+            current_message = (
+                "OBSERVATION from tools:\n"
+                + "\n".join(tool_results_content)
+                + "\nIf the customer's requested time is available and not yet booked, call `book_appointment` right now with that EXACT requested time (do not change it to another slot like 09:00 AM unless their time is unavailable). "
+                "If `book_appointment` succeeded, confirm the exact booked time and share the exact `meet_link` as a plain URL (no Markdown brackets)."
+            )
 
         except Exception as exc:
             logger.error("scheduling_agent_error", error=str(exc), exc_info=exc)

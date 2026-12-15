@@ -3,7 +3,7 @@ from typing import Optional, Any, List
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status, Request
 from sqlalchemy import select, desc, delete
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from datetime import datetime
 
 from whatsapp_agent.database.session import get_db_session
@@ -27,8 +27,7 @@ class KnowledgeSourceResponse(BaseModel):
     chunk_count: int
     created_at: datetime
     
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class UrlUploadRequest(BaseModel):
     url: str

@@ -486,7 +486,8 @@ class FrappeCRMProvider(CRMProvider):
 
     async def apply_for_leave(self, employee_id: str, leave_type: str, from_date: str, to_date: str, reason: str) -> bool:
         """Create a Leave Application in ERPNext."""
-        if not self.base_url: return False
+        if not self.base_url:
+            return False
         url = f"{self.base_url}/api/resource/Leave Application"
         payload = {
             "employee": employee_id,
@@ -508,7 +509,8 @@ class FrappeCRMProvider(CRMProvider):
 
     async def create_expense_claim(self, employee_id: str, expense_type: str, amount: float, reason: str) -> bool:
         """Create an Expense Claim in ERPNext."""
-        if not self.base_url: return False
+        if not self.base_url:
+            return False
         url = f"{self.base_url}/api/resource/Expense Claim"
         payload = {
             "employee": employee_id,
@@ -530,7 +532,8 @@ class FrappeCRMProvider(CRMProvider):
 
     async def create_support_ticket(self, raised_by: str, subject: str, description: str) -> bool:
         """Create an Issue/Support Ticket in ERPNext."""
-        if not self.base_url: return False
+        if not self.base_url:
+            return False
         url = f"{self.base_url}/api/resource/Issue"
         payload = {
             "raised_by": raised_by,

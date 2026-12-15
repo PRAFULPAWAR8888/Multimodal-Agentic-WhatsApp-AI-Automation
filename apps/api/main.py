@@ -189,7 +189,4 @@ def create_application() -> FastAPI:
     return app
 
 
-# Type annotation fix for middleware lambda
-from typing import Any  # noqa: E402
-
 app = create_application()

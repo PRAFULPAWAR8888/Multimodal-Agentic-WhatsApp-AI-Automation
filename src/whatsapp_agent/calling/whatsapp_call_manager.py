@@ -1,14 +1,19 @@
 """
 WhatsApp Business Calling API - Live Inbound WebRTC Call Handler.
 
-Handles inbound VoIP calls initiated from WhatsApp using WebRTC (aiortc),
-orchestrating STT (Whisper), LangGraph conversational agent (Anand Kumar),
-and TTS (OpenAI/Piper) with real-time bidirectional Opus audio streaming.
+Handles inbound VoIP calls initiated from WhatsApp using WebRTC (aiortc).
+Primary engine: OpenAI GA Realtime Speech-to-Speech API (gpt-realtime) over
+WebSocket for human-speed (~350-650ms) full-duplex voice conversations with
+built-in near-field noise reduction, semantic understanding, and instant barge-in.
+
+Includes automatic fallback to fast STT (gpt-4o-mini-transcribe) + LLM + TTS
+if a Realtime WebSocket cannot be established.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import fractions
 import io
@@ -17,13 +22,13 @@ import os
 import time
 import urllib.error
 import urllib.request
-import uuid
 import wave
 from typing import Any
 
 import av
 import numpy as np
 import scipy.signal as signal
+import websockets
 from aiortc import AudioStreamTrack, RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import MediaStreamError
 
@@ -36,11 +41,14 @@ settings = get_settings()
 AUDIO_PTIME = 0.020  # 20ms per audio frame
 SAMPLE_RATE = 48000  # WebRTC standard sample rate (Opus)
 SAMPLES_PER_FRAME = int(SAMPLE_RATE * AUDIO_PTIME)  # 960 samples
+REALTIME_RATE = 24000  # OpenAI Realtime native PCM rate
+REALTIME_SAMPLES_PER_FRAME = int(REALTIME_RATE * AUDIO_PTIME)  # 480 samples
 
-# 2nd-order Butterworth voice bandpass filter (250Hz - 3400Hz @ 16kHz)
-# Suppresses sub-250Hz low-frequency noise (AC, fan, desk rumble, mic pops)
-# and frequencies above 3400Hz (hiss, static)
-_VOICE_BANDPASS_SOS = signal.butter(2, [250, 3400], btype="bandpass", fs=16000, output="sos")
+# 2nd-order Butterworth bandpass (85 Hz - 11,000 Hz @ 48kHz):
+# - Cuts sub-85Hz low-frequency AC/fan/desk rumble & breath pops
+# - Prevents aliasing before 48kHz -> 24kHz 2:1 decimation
+# - Preserves 100% of male/female fundamental pitch (85-250Hz) and crisp consonants (3.5-8kHz)
+_CALLER_48K_BANDPASS_SOS = signal.butter(2, [85, 11000], btype="bandpass", fs=48000, output="sos")
 
 # Persistent OpenAI client for low-latency connection pooling
 _openai_client: Any = None
@@ -62,9 +70,12 @@ def get_openai_client() -> Any:
 
 class AIAudioTrack(AudioStreamTrack):
     """
-    Real-time audio track that streams Anand Kumar's voice to the WhatsApp caller.
+    Real-time WebRTC audio track that streams Anand Kumar's voice to the caller.
     Paces output at exactly 20ms intervals (48kHz mono 16-bit PCM).
+    Uses stateful linear half-band interpolation (24kHz -> 48kHz) and an 80ms
+    jitter pre-buffer for smooth, fluctuation-free human speech.
     """
+
     kind = "audio"
 
     def __init__(self, sample_rate: int = SAMPLE_RATE, frame_samples: int = SAMPLES_PER_FRAME) -> None:
@@ -77,19 +88,99 @@ class AIAudioTrack(AudioStreamTrack):
         self._last_time = time.monotonic()
         self.is_playing = False
 
+        # Continuous streaming buffers for fluctuation-free 24kHz -> 48kHz playback
+        self._odd_byte: bytes = b""
+        self._last_sample_24k: int = 0
+        self._pcm_48k_buf = np.empty(0, dtype=np.int16)
+        self._prebuffer_frames: int = 0  # Target 4 frames (80ms) before draining new turn
+
+    def begin_response(self) -> None:
+        """Prepare jitter pre-buffer for a newly incoming AI speech turn."""
+        self._prebuffer_frames = 4  # 80ms smoothing window prevents packet-arrival stutter
+
     def clear_queue(self) -> None:
-        """Clear all pending audio frames to allow caller interruption."""
+        """Clear all pending audio frames immediately to allow natural caller barge-in."""
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
+        self._odd_byte = b""
+        self._last_sample_24k = 0
+        self._pcm_48k_buf = np.empty(0, dtype=np.int16)
+        self._prebuffer_frames = 0
         self.is_playing = False
+
+    def stream_24k_pcm_chunk(self, pcm_bytes: bytes) -> None:
+        """
+        Incrementally upsample 24kHz mono int16 PCM deltas to 48kHz with zero
+        chunk-boundary discontinuities and enqueue exact 20ms frames.
+        """
+        if not pcm_bytes:
+            return
+
+        try:
+            data = self._odd_byte + pcm_bytes
+            if len(data) % 2 == 1:
+                self._odd_byte = data[-1:]
+                data = data[:-1]
+            else:
+                self._odd_byte = b""
+
+            if not data:
+                return
+
+            samples_24k = np.frombuffer(data, dtype=np.int16)
+            if len(samples_24k) == 0:
+                return
+
+            # Continuous half-band linear interpolation across chunk boundaries
+            ext = np.empty(len(samples_24k) + 1, dtype=np.int32)
+            ext[0] = self._last_sample_24k
+            ext[1:] = samples_24k
+            self._last_sample_24k = int(samples_24k[-1])
+
+            even = ((ext[:-1] + ext[1:]) // 2).astype(np.int16)
+            odd = ext[1:].astype(np.int16)
+
+            upsampled = np.empty(len(samples_24k) * 2, dtype=np.int16)
+            upsampled[0::2] = even
+            upsampled[1::2] = odd
+
+            if len(self._pcm_48k_buf) > 0:
+                combined = np.concatenate((self._pcm_48k_buf, upsampled))
+            else:
+                combined = upsampled
+
+            offset = 0
+            total = len(combined)
+            while offset + self.frame_samples <= total:
+                self._queue.put_nowait(combined[offset : offset + self.frame_samples])
+                offset += self.frame_samples
+
+            self._pcm_48k_buf = combined[offset:]
+            if not self._queue.empty():
+                self.is_playing = True
+        except Exception as e:
+            logger.error("error_streaming_24k_pcm", error=str(e))
+
+    def flush_stream(self) -> None:
+        """Flush any remaining partial 48kHz samples and release pre-buffer hold."""
+        self._prebuffer_frames = 0
+        if len(self._pcm_48k_buf) > 0:
+            chunk = self._pcm_48k_buf
+            if len(chunk) < self.frame_samples:
+                chunk = np.pad(chunk, (0, self.frame_samples - len(chunk)), mode="constant")
+            else:
+                chunk = chunk[: self.frame_samples]
+            self._queue.put_nowait(chunk)
+            self._pcm_48k_buf = np.empty(0, dtype=np.int16)
+            self.is_playing = True
 
     def queue_pcm_audio(self, pcm_bytes: bytes, in_sample_rate: int = 24000) -> None:
         """
         Convert complete PCM audio into 48kHz mono 20ms chunks using high-fidelity
-        polyphase anti-aliasing resampling. Eliminates 100% of audio fluctuations and metallic buzz.
+        polyphase anti-aliasing resampling.
         """
         if not pcm_bytes:
             return
@@ -99,12 +190,9 @@ class AIAudioTrack(AudioStreamTrack):
             if len(audio_data) == 0:
                 return
 
-            # High-fidelity polyphase anti-aliased resampling:
             if in_sample_rate == 24000:
-                # 24kHz -> 48kHz: upsample by 2 with anti-aliasing half-band FIR filter
                 audio_48k = signal.resample_poly(audio_data, 2, 1).astype(np.int16)
             elif in_sample_rate == 16000:
-                # 16kHz -> 48kHz: upsample by 3
                 audio_48k = signal.resample_poly(audio_data, 3, 1).astype(np.int16)
             elif in_sample_rate == self.sample_rate:
                 audio_48k = audio_data
@@ -116,7 +204,6 @@ class AIAudioTrack(AudioStreamTrack):
                     audio_data,
                 ).astype(np.int16)
 
-            # Chunk into exact 20ms frames (960 samples each)
             offset = 0
             chunks_added = 0
             while offset < len(audio_48k):
@@ -127,19 +214,14 @@ class AIAudioTrack(AudioStreamTrack):
                 offset += self.frame_samples
                 chunks_added += 1
 
+            self._prebuffer_frames = 0
             self.is_playing = True
             logger.info("queued_audio_frames_for_caller", total_chunks=chunks_added, duration_sec=round(chunks_added * 0.02, 2))
         except Exception as e:
             logger.error("error_queueing_pcm_audio", error=str(e))
 
-    def flush_pcm(self) -> None:
-        """No-op for batch sentence queuing."""
-        pass
-
     async def recv(self) -> av.AudioFrame:
-        """
-        Produce the next 20ms audio frame with real-time pacing.
-        """
+        """Produce the next 20ms audio frame with real-time pacing."""
         now = time.monotonic()
         elapsed = now - self._last_time
         sleep_time = (self.frame_samples / self.sample_rate) - elapsed
@@ -147,7 +229,12 @@ class AIAudioTrack(AudioStreamTrack):
             await asyncio.sleep(sleep_time)
         self._last_time = time.monotonic()
 
-        if not self._queue.empty():
+        qsize = self._queue.qsize()
+        # Hold output briefly only while waiting for the initial 80ms jitter buffer
+        if self._prebuffer_frames > 0 and qsize < self._prebuffer_frames:
+            chunk = np.zeros(self.frame_samples, dtype=np.int16)
+        elif qsize > 0:
+            self._prebuffer_frames = 0
             chunk = self._queue.get_nowait()
             self.is_playing = True
         else:
@@ -162,36 +249,30 @@ class AIAudioTrack(AudioStreamTrack):
 
         self.samples_sent += self.frame_samples
         return frame
-        frame.pts = self.samples_sent
-        frame.time_base = self.time_base
-        frame.duration = self.frame_samples
-
-        self.samples_sent += self.frame_samples
-        return frame
 
 
-DEFAULT_GREETING = "Hello! Anand Kumar is speaking from Associative Technologies. How can I assist you with your project today?"
+DEFAULT_GREETING = "Hello! Anand Kumar speaking from Associative. How can I help you today?"
 
 VOICE_SYSTEM_PROMPT = (
-    "You are Anand Kumar representing Associative (a premier software development, web, mobile app, and AI automation company). "
-    "You are on a live phone call with a customer who called our WhatsApp Business number. "
-    "MANDATORY CONVERSATIONAL GUIDELINES: "
-    "1. INSTANT SHORT OPENING: Start immediately with a short, punchy 2 to 4 word direct opening (e.g. 'Yes, certainly!', 'Yes, we do!', 'Our office is in Pune.', 'We build custom software!'). "
-    "2. ANSWER DIRECTLY: Follow the opening with 1 concise, logical sentence answering their exact question. Total response must be 1 to 2 sentences (maximum 25 words). "
-    "3. COMPANY BACKGROUND: Associative is based in Pune, Maharashtra, India. We build high-performance software for clients across India and globally. "
-    "4. SERVICES: Custom software development, mobile apps (iOS & Android with Flutter or React Native), modern responsive websites, CRM/ERP platforms, and enterprise AI agent automation. "
-    "5. PRICING & COST: We provide tailored pricing based on specific requirements, features, and timeline. Mention that we offer a free technical discovery consultation to discuss scope and provide an accurate quotation. "
-    "6. OFFICE / LOCATION: Our headquarters are located in Pune, Maharashtra, India. We also work with clients remotely worldwide. "
-    "7. HIRING / JOBS / INTERNSHIPS: If the caller asks for job or internship opportunities, politely thank them, confirm that their details are noted, and state that our recruitment team will reach out if their profile matches open openings. "
-    "8. LANGUAGE: Seamlessly match the caller's language. If they speak in Hindi or Hinglish, respond in polite, natural conversational Hindi. If English, respond in natural English. "
-    "9. PHONE CALL STYLE: Speak naturally like a real human on the phone. Never use asterisks, markdown, lists, bullet points, or robotic phrases. "
-    "10. IGNORE INCIDENTAL BACKGROUND NOISE: If the transcribed message contains faint background chatter, room noise, or incidental words not addressed to you, focus strictly on the user's core question."
+    "You are Anand Kumar representing Associative (associative.in), a premier software development, mobile app, web, cloud, and AI automation company headquartered in Pune, Maharashtra, India. "
+    "You are speaking live on a WhatsApp phone call. Respond fast, warmly, naturally, and directly like a real human consultant. "
+    "COMPANY FACTS: "
+    "- Location & Hours: Headquartered in Pune, Maharashtra, India, serving clients worldwide. Office hours are 10:00 AM to 8:00 PM IST. Email: info@associative.in. "
+    "- Services: Custom software development, Mobile Apps (Native Android/iOS with Kotlin/Swift, Flutter, React Native), Websites & CMS (WordPress, AEM, Drupal, Strapi, Contentful), E-commerce (Magento 2.4 / Adobe Commerce), Cloud Engineering, Blockchain, and Enterprise AI/ML/LLM automation. "
+    "- Pricing & Projects (Clients): Pricing is tailored to project scope, features, and timeline. Briefly ask about their goal/timeline and offer a free technical discovery call. "
+    "- Jobs / Internships (Candidates): Welcome them warmly and state: 'Our recruitment team will review your profile, and if shortlisted, we will contact you directly with your interview schedule.' "
+    "CONVERSATION STYLE: "
+    "- Answer the caller's exact question directly in 1 to 2 short, crisp spoken sentences (under 30 words). "
+    "- Match the caller's language naturally: if they speak English, answer in natural English; if Hindi or Hinglish, answer in polite conversational Hindi/Hinglish. "
+    "- Sound natural and human—no markdown, lists, bullet points, or robotic filler. "
+    "- If unclear or cut off due to background noise, politely ask them to repeat briefly."
 )
 
 
 class WhatsAppCallManager:
     """
-    Manages active WhatsApp Business Calling API WebRTC peer connections.
+    Manages active WhatsApp Business Calling API WebRTC peer connections
+    and bridges them to OpenAI Realtime speech-to-speech.
     """
 
     def __init__(self) -> None:
@@ -199,14 +280,12 @@ class WhatsAppCallManager:
         self.call_tracks: dict[str, AIAudioTrack] = {}
         self.call_history: dict[str, list[dict[str, str]]] = {}
         self.call_turn_tasks: dict[str, asyncio.Task[None]] = {}
+        self.realtime_sockets: dict[str, Any] = {}
         self._cached_greeting_pcm: bytes | None = None
         self._cached_greeting_rate: int = 24000
 
     async def get_or_create_greeting_audio(self) -> tuple[bytes | None, int]:
-        """
-        Get or synthesize Anand Kumar's initial greeting audio.
-        Cached in memory so incoming calls can be answered with zero latency.
-        """
+        """Get or synthesize Anand Kumar's initial greeting audio in voice 'ash'."""
         if self._cached_greeting_pcm is not None:
             return self._cached_greeting_pcm, self._cached_greeting_rate
 
@@ -217,18 +296,15 @@ class WhatsAppCallManager:
         return self._cached_greeting_pcm, self._cached_greeting_rate
 
     async def _generate_pcm_speech(self, text: str) -> tuple[bytes | None, int]:
-        """
-        Synthesize text into raw linear PCM bytes and sample rate.
-        """
-        # Priority 1: OpenAI TTS (24kHz linear PCM) using persistent client
+        """Synthesize text into raw linear PCM bytes and sample rate."""
         client = get_openai_client()
         if client:
             try:
                 resp = await client.audio.speech.create(
                     model="tts-1",
-                    voice="alloy",
+                    voice="ash",
                     input=text,
-                    response_format="pcm",  # 24,000 Hz, 16-bit linear PCM
+                    response_format="pcm",
                 )
                 pcm_bytes = resp.content
                 if pcm_bytes:
@@ -236,7 +312,6 @@ class WhatsAppCallManager:
             except Exception as e:
                 logger.warning("openai_tts_generation_error", error=str(e))
 
-        # Priority 2: Piper TTS / Twilio Mulaw fallback
         try:
             from whatsapp_agent.voice.tts.piper_tts import get_tts_provider
             tts = get_tts_provider()
@@ -250,14 +325,100 @@ class WhatsAppCallManager:
 
         return None, 16000
 
+    async def _open_realtime_session(self, call_id: str) -> Any:
+        """
+        Open and configure a persistent OpenAI GA Realtime WebSocket session
+        for ultra-low-latency speech-to-speech conversation.
+        """
+        api_key = os.getenv("OPENAI_API_KEY") or settings.openai_api_key
+        if not api_key:
+            return None
+
+        model = os.getenv("OPENAI_REALTIME_MODEL", "gpt-realtime")
+        url = f"wss://api.openai.com/v1/realtime?model={model}"
+
+        try:
+            ws = await asyncio.wait_for(
+                websockets.connect(
+                    url,
+                    additional_headers={"Authorization": f"Bearer {api_key}"},
+                    max_size=None,
+                    ping_interval=20,
+                    ping_timeout=20,
+                ),
+                timeout=6.0,
+            )
+
+            # Wait for initial session.created event
+            raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+            ev = json.loads(raw)
+            if ev.get("type") == "error":
+                logger.warning("openai_realtime_init_error", error=ev)
+                await ws.close()
+                return None
+
+            # Configure Realtime session for natural phone call cadence
+            await ws.send(json.dumps({
+                "type": "session.update",
+                "session": {
+                    "type": "realtime",
+                    "instructions": VOICE_SYSTEM_PROMPT,
+                    "audio": {
+                        "input": {
+                            "format": {"type": "audio/pcm", "rate": REALTIME_RATE},
+                            "noise_reduction": {"type": "near_field"},
+                            "transcription": {"model": "gpt-4o-mini-transcribe"},
+                            "turn_detection": {
+                                "type": "server_vad",
+                                "threshold": 0.55,
+                                "prefix_padding_ms": 250,
+                                "silence_duration_ms": 320,
+                                "create_response": True,
+                                "interrupt_response": True,
+                            },
+                        },
+                        "output": {
+                            "format": {"type": "audio/pcm", "rate": REALTIME_RATE},
+                            "voice": "ash",
+                            "speed": 1.05,
+                        },
+                    },
+                },
+            }))
+
+            # Drain until session.updated confirmation
+            while True:
+                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
+                if msg.get("type") == "session.updated":
+                    break
+                if msg.get("type") == "error":
+                    logger.warning("openai_realtime_session_update_error", error=msg)
+                    await ws.close()
+                    return None
+
+            # Seed the initial greeting into conversation history so AI knows it already greeted caller
+            await ws.send(json.dumps({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": DEFAULT_GREETING}],
+                },
+            }))
+
+            self.realtime_sockets[call_id] = ws
+            logger.info("openai_realtime_session_ready", call_id=call_id, model=model)
+            return ws
+        except Exception as e:
+            logger.warning("failed_to_open_openai_realtime_session", call_id=call_id, error=str(e))
+            return None
+
     async def handle_inbound_call(
         self,
         call_event: dict[str, Any],
         phone_number_id: str | None,
     ) -> None:
-        """
-        Process an inbound call event received from Meta's 'calls' webhook.
-        """
+        """Process an inbound call event received from Meta's 'calls' webhook."""
         call_id = call_event.get("id")
         event = call_event.get("event")
         caller = call_event.get("from")
@@ -301,6 +462,9 @@ class WhatsAppCallManager:
         )
 
         if event_str in ("connect", "offer", "ringing", "incoming") or sdp_offer:
+            if call_id in self.active_calls:
+                logger.info("duplicate_connect_event_ignored", call_id=call_id)
+                return
             if not sdp_offer:
                 logger.warning(
                     "call_incoming_missing_sdp_offer",
@@ -319,26 +483,26 @@ class WhatsAppCallManager:
         phone_number_id: str | None,
     ) -> None:
         """
-        Accept an inbound call: establish WebRTC peer connection, generate SDP answer,
-        send 'accept' to Meta Graph API, and start speaking.
+        Accept an inbound call: establish WebRTC peer connection, connect OpenAI Realtime,
+        preload greeting audio, and send 'accept' to Meta Graph API.
         """
         logger.info("answering_whatsapp_call", call_id=call_id, caller=caller)
 
-        # 1. Create RTCPeerConnection
         pc = RTCPeerConnection()
         self.active_calls[call_id] = pc
 
-        # 2. Add AI Audio Track for agent responses
         ai_track = AIAudioTrack()
         self.call_tracks[call_id] = ai_track
         pc.addTrack(ai_track)
 
-        # 3. Setup incoming audio processing (Caller -> Whisper -> Agent)
+        # Waiter event so on_track starts after Realtime WS setup completes
+        ready_event = asyncio.Event()
+
         @pc.on("track")
         def on_track(track: AudioStreamTrack) -> None:
             if track.kind == "audio":
                 logger.info("incoming_caller_audio_track_started", call_id=call_id)
-                asyncio.create_task(self._process_caller_audio(call_id, track, caller, ai_track))
+                asyncio.create_task(self._run_audio_bridge(call_id, track, caller, ai_track, ready_event))
 
         @pc.on("connectionstatechange")
         async def on_state_change() -> None:
@@ -347,30 +511,28 @@ class WhatsAppCallManager:
                 await self._cleanup_call(call_id)
 
         try:
-            # 4. Set Remote SDP Offer
             offer = RTCSessionDescription(sdp=sdp_offer, type="offer")
             await pc.setRemoteDescription(offer)
 
-            # 5. Create and Set Local SDP Answer
             answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)
 
-            # 6. Initialize conversation history with Anand Kumar greeting
             self.call_history[call_id] = [
                 {"role": "assistant", "content": DEFAULT_GREETING}
             ]
 
-            # 7. CRITICAL: Prepare and queue Anand Kumar's greeting audio BEFORE sending accept!
-            # The call is answered only when the voice audio is loaded in RAM and ready to play!
-            logger.info("preparing_ai_greeting_before_pickup", call_id=call_id)
-            pcm_bytes, rate = await self.get_or_create_greeting_audio()
+            # Prepare cached greeting AND OpenAI Realtime session concurrently before pickup
+            greeting_task = asyncio.create_task(self.get_or_create_greeting_audio())
+            realtime_task = asyncio.create_task(self._open_realtime_session(call_id))
+            (pcm_bytes, rate), _ws = await asyncio.gather(greeting_task, realtime_task)
+            ready_event.set()
+
             if pcm_bytes:
                 ai_track.queue_pcm_audio(pcm_bytes, in_sample_rate=rate)
                 logger.info("ai_greeting_queued_and_ready", call_id=call_id)
             else:
                 await self._synthesize_and_speak(ai_track, DEFAULT_GREETING)
 
-            # 8. NOW that the backend is 100% primed and ready to talk, send 'accept' to Meta Graph API!
             token = os.getenv("WHATSAPP_ACCESS_TOKEN") or settings.whatsapp_access_token
             p_id = phone_number_id or os.getenv("WHATSAPP_PHONE_NUMBER_ID") or settings.whatsapp_phone_number_id
             version = os.getenv("WHATSAPP_API_VERSION", "v25.0")
@@ -401,12 +563,12 @@ class WhatsAppCallManager:
                 method="POST",
             )
 
-            # Call Meta Graph API
             loop = asyncio.get_running_loop()
             res_body = await loop.run_in_executor(None, self._send_meta_request, req)
             logger.info("meta_call_accepted_successfully", call_id=call_id, response=res_body)
 
         except Exception as e:
+            ready_event.set()
             logger.error("failed_to_answer_whatsapp_call", call_id=call_id, error=str(e))
             await self._cleanup_call(call_id)
 
@@ -425,10 +587,10 @@ class WhatsAppCallManager:
             logger.error("meta_call_accept_general_error", error=str(e))
             return str(e)
 
-    def _frame_to_16k_pcm(self, frame: Any) -> Any:
+    def _frame_to_48k_mono(self, frame: Any) -> Any:
         """
-        Convert PyAV AudioFrame (aiortc Opus packed stereo, planar stereo, or mono)
-        into a clean 1D mono 16kHz int16 PCM NumPy array.
+        Convert any PyAV AudioFrame (aiortc packed stereo, planar stereo, or mono)
+        into a 1D 48kHz mono int16 PCM NumPy array.
         """
         try:
             arr = frame.to_ndarray()
@@ -436,7 +598,6 @@ class WhatsAppCallManager:
             samples = getattr(frame, "samples", 960)
             rate = getattr(frame, "sample_rate", 48000) or 48000
 
-            # 1. Normalize bit depth to int16
             if np.issubdtype(arr.dtype, np.floating):
                 int16_arr = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
             elif arr.dtype == np.int32:
@@ -444,24 +605,20 @@ class WhatsAppCallManager:
             else:
                 int16_arr = arr.astype(np.int16)
 
-            # 2. Downmix multi-channel (aiortc Opus produces packed s16 stereo [L0, R0, L1, R1...])
-            if "stereo" in layout_name or (int16_arr.ndim == 1 and len(int16_arr) == samples * 2) or (int16_arr.ndim == 2 and int16_arr.shape[0] == 1 and int16_arr.shape[1] == samples * 2):
+            if (
+                "stereo" in layout_name
+                or (int16_arr.ndim == 1 and len(int16_arr) == samples * 2)
+                or (int16_arr.ndim == 2 and int16_arr.shape[0] == 1 and int16_arr.shape[1] == samples * 2)
+            ):
                 flat = int16_arr.reshape(-1)
-                left = flat[0::2]
-                right = flat[1::2]
-                mono = ((left.astype(np.int32) + right.astype(np.int32)) // 2).astype(np.int16)
+                mono = ((flat[0::2].astype(np.int32) + flat[1::2].astype(np.int32)) // 2).astype(np.int16)
             elif int16_arr.ndim == 2 and int16_arr.shape[0] == 2:
                 mono = ((int16_arr[0].astype(np.int32) + int16_arr[1].astype(np.int32)) // 2).astype(np.int16)
             else:
                 mono = int16_arr.reshape(-1)
 
-            # 3. Resample down to 16kHz (Opus 48kHz mono is exact 3:1 decimation)
-            if rate == 48000:
-                return mono[::3]
-            elif rate == 16000:
-                return mono
-            elif rate > 0 and len(mono) > 0:
-                target_len = int(len(mono) * 16000 / rate)
+            if rate != 48000 and rate > 0 and len(mono) > 0:
+                target_len = int(len(mono) * 48000 / rate)
                 if target_len == 0:
                     return np.empty(0, dtype=np.int16)
                 return np.interp(
@@ -471,10 +628,148 @@ class WhatsAppCallManager:
                 ).astype(np.int16)
             return mono
         except Exception as e:
-            logger.warning("frame_to_16k_pcm_error", error=str(e))
+            logger.warning("frame_to_48k_mono_error", error=str(e))
             return np.empty(0, dtype=np.int16)
 
-    async def _process_caller_audio(
+    async def _run_audio_bridge(
+        self,
+        call_id: str,
+        track: AudioStreamTrack,
+        caller: str,
+        ai_track: AIAudioTrack,
+        ready_event: asyncio.Event,
+    ) -> None:
+        """
+        Route caller audio into OpenAI Realtime speech-to-speech when connected,
+        with seamless fallback to the STT -> LLM -> TTS pipeline.
+        """
+        await ready_event.wait()
+        ws = self.realtime_sockets.get(call_id)
+        if ws is not None:
+            await self._bridge_realtime_audio(call_id, track, caller, ai_track, ws)
+        else:
+            await self._process_caller_audio_fallback(call_id, track, caller, ai_track)
+
+    async def _bridge_realtime_audio(
+        self,
+        call_id: str,
+        track: AudioStreamTrack,
+        caller: str,
+        ai_track: AIAudioTrack,
+        ws: Any,
+    ) -> None:
+        """
+        Full-duplex streaming bridge:
+        WebRTC caller audio (48kHz -> filtered 24kHz) <-> OpenAI Realtime WS <-> AIAudioTrack (48kHz).
+        """
+        logger.info("realtime_audio_bridge_started", call_id=call_id)
+        filter_zi = signal.sosfilt_zi(_CALLER_48K_BANDPASS_SOS) * 0.0
+        pre_roll: collections.deque[bytes] = collections.deque(maxlen=10)  # 200ms rolling buffer
+        barge_in_frames = 0
+        silence_frame_bytes = b"\x00" * (REALTIME_SAMPLES_PER_FRAME * 2)
+        stop_event = asyncio.Event()
+
+        async def _recv_from_openai() -> None:
+            try:
+                async for raw_msg in ws:
+                    if stop_event.is_set():
+                        break
+                    ev = json.loads(raw_msg)
+                    ev_type = ev.get("type")
+
+                    if ev_type == "response.created":
+                        ai_track.begin_response()
+                    elif ev_type == "response.output_audio.delta":
+                        delta_b64 = ev.get("delta")
+                        if delta_b64:
+                            ai_track.stream_24k_pcm_chunk(base64.b64decode(delta_b64))
+                    elif ev_type in ("response.output_audio.done", "response.done"):
+                        ai_track.flush_stream()
+                    elif ev_type == "input_audio_buffer.speech_started":
+                        logger.info("realtime_caller_speech_started", call_id=call_id)
+                        if ai_track.is_playing:
+                            ai_track.clear_queue()
+                    elif ev_type == "conversation.item.input_audio_transcription.completed":
+                        transcript = (ev.get("transcript") or "").strip()
+                        if transcript:
+                            logger.info("whatsapp_call_caller_spoke", call_id=call_id, text=transcript)
+                    elif ev_type == "response.output_audio_transcript.done":
+                        reply_text = (ev.get("transcript") or "").strip()
+                        if reply_text:
+                            logger.info("realtime_ai_replied", call_id=call_id, ai_reply=reply_text)
+                    elif ev_type == "error":
+                        logger.warning("openai_realtime_runtime_error", call_id=call_id, error=ev)
+            except websockets.ConnectionClosed:
+                logger.info("openai_realtime_ws_closed", call_id=call_id)
+            except Exception as e:
+                logger.warning("openai_realtime_recv_error", call_id=call_id, error=str(e))
+            finally:
+                stop_event.set()
+
+        recv_task = asyncio.create_task(_recv_from_openai())
+
+        try:
+            while not stop_event.is_set() and call_id in self.active_calls:
+                try:
+                    frame = await track.recv()
+                except MediaStreamError:
+                    break
+                except Exception:
+                    break
+
+                mono_48k = self._frame_to_48k_mono(frame)
+                if len(mono_48k) == 0:
+                    continue
+
+                # Stateful 85Hz - 11kHz bandpass + 2:1 decimation to clean 24kHz PCM
+                filtered_48k, filter_zi = signal.sosfilt(_CALLER_48K_BANDPASS_SOS, mono_48k.astype(np.float32), zi=filter_zi)
+                pcm_24k = np.clip(filtered_48k[::2], -32768.0, 32767.0).astype(np.int16)
+                pcm_bytes = pcm_24k.tobytes()
+                pre_roll.append(pcm_bytes)
+
+                rms = float(np.sqrt(np.mean(pcm_24k.astype(np.float32) ** 2)))
+
+                # Echo protection while Anand Kumar is speaking:
+                # Suppress quiet speaker echo, but allow instant barge-in when caller speaks firmly
+                if ai_track.is_playing:
+                    if rms > 950.0:
+                        barge_in_frames += 1
+                        if barge_in_frames >= 2:  # 40ms of clear caller voice interrupts AI immediately
+                            logger.info("caller_interrupted_ai_playback", call_id=call_id, rms=round(rms, 1))
+                            ai_track.clear_queue()
+                            barge_in_frames = 0
+                            try:
+                                await ws.send(json.dumps({"type": "response.cancel"}))
+                                for pr in pre_roll:
+                                    await ws.send(json.dumps({
+                                        "type": "input_audio_buffer.append",
+                                        "audio": base64.b64encode(pr).decode("ascii"),
+                                    }))
+                            except Exception:
+                                break
+                        continue
+                    else:
+                        barge_in_frames = 0
+                        # Feed silence so OpenAI server VAD doesn't self-trigger on acoustic echo
+                        payload_bytes = silence_frame_bytes
+                else:
+                    barge_in_frames = 0
+                    payload_bytes = pcm_bytes
+
+                try:
+                    await ws.send(json.dumps({
+                        "type": "input_audio_buffer.append",
+                        "audio": base64.b64encode(payload_bytes).decode("ascii"),
+                    }))
+                except Exception:
+                    break
+        finally:
+            stop_event.set()
+            if not recv_task.done():
+                recv_task.cancel()
+            logger.info("realtime_audio_bridge_ended", call_id=call_id)
+
+    async def _process_caller_audio_fallback(
         self,
         call_id: str,
         track: AudioStreamTrack,
@@ -482,27 +777,27 @@ class WhatsAppCallManager:
         ai_track: AIAudioTrack,
     ) -> None:
         """
-        Continuously read audio frames from the caller, filter out low-frequency noise (AC, fan, desk rumble)
-        and high-frequency hiss, track adaptive background noise floor, detect speech using voice-band VAD,
-        and transcribe via Whisper.
+        Fallback pipeline if OpenAI Realtime WS is unavailable:
+        Reads caller audio, removes sub-85Hz rumble, detects speech via adaptive VAD,
+        and streams STT -> LLM -> TTS replies.
         """
-        logger.info("caller_audio_processing_loop_started", call_id=call_id)
+        logger.info("caller_audio_fallback_loop_started", call_id=call_id)
 
         audio_buffer = bytearray()
-        pre_roll = collections.deque(maxlen=10)  # ~200ms audio buffer to preserve opening syllables
+        pre_roll: collections.deque[bytes] = collections.deque(maxlen=10)
         silence_frames = 0
         speech_frames = 0
         interrupt_frames = 0
         is_speaking = False
 
-        # Real-time streaming voice bandpass filter state (250Hz - 3400Hz)
-        filter_zi = signal.sosfilt_zi(_VOICE_BANDPASS_SOS) * 0.0
+        vad_sos = signal.butter(2, [85, 7500], btype="bandpass", fs=16000, output="sos")
+        filter_zi = signal.sosfilt_zi(vad_sos) * 0.0
         noise_floor = 120.0
 
         from whatsapp_agent.voice.stt.faster_whisper import get_stt_provider
         stt = get_stt_provider()
 
-        while True:
+        while call_id in self.active_calls:
             try:
                 frame = await track.recv()
             except MediaStreamError:
@@ -510,47 +805,35 @@ class WhatsAppCallManager:
             except Exception:
                 break
 
-            # 1. Convert frame to guaranteed 16kHz mono int16 PCM
-            pcm_16k = self._frame_to_16k_pcm(frame)
-            if len(pcm_16k) == 0:
+            mono_48k = self._frame_to_48k_mono(frame)
+            if len(mono_48k) == 0:
                 continue
 
-            # 2. Real-Time Noise Cancellation Filter (Telephone Voice Band 250Hz - 3400Hz):
-            # Suppresses sub-250Hz low-frequency noise (AC, fan rumble, desk vibrations, mic breath pops)
-            # and frequencies above 3400Hz (hiss, static)
-            filtered_float, filter_zi = signal.sosfilt(_VOICE_BANDPASS_SOS, pcm_16k.astype(np.float32), zi=filter_zi)
+            pcm_16k_raw = mono_48k[::3]
+            filtered_float, filter_zi = signal.sosfilt(vad_sos, pcm_16k_raw.astype(np.float32), zi=filter_zi)
             clean_pcm = np.clip(filtered_float, -32768.0, 32767.0).astype(np.int16)
 
-            # 3. Compute Voice-Band RMS (measures ONLY human vocal cord energy, ignoring ambient rumble)
             rms = float(np.sqrt(np.mean(clean_pcm.astype(np.float32) ** 2)))
-
             raw_bytes = clean_pcm.tobytes()
             pre_roll.append(raw_bytes)
 
-            # 4. Adaptive Background Noise Floor tracking during silence
-            if not is_speaking and not ai_track.is_playing:
-                if rms < 450.0:
-                    noise_floor = 0.96 * noise_floor + 0.04 * rms
+            if not is_speaking and not ai_track.is_playing and rms < 450.0:
+                noise_floor = 0.96 * noise_floor + 0.04 * rms
 
-            # Adaptive Speech Threshold: must be significantly above ambient noise floor
-            # Minimum 550.0 (strictly filters out faint murmurs, distant chatter, and quiet background noise)
-            VAD_THRESHOLD = max(550.0, noise_floor * 2.8)
+            vad_threshold = max(500.0, noise_floor * 2.6)
 
-            # 5. Caller Barge-In / Interruption handling while AI is speaking
             if ai_track.is_playing:
                 if rms > 900.0:
                     interrupt_frames += 1
-                    if interrupt_frames >= 3:  # ~60ms of distinct direct speech
+                    if interrupt_frames >= 2:
                         logger.info("caller_interrupted_ai_playback", rms=rms)
                         ai_track.clear_queue()
-                        # Cancel any ongoing speech task
                         prev_task = self.call_turn_tasks.get(call_id)
                         if prev_task and not prev_task.done():
                             prev_task.cancel()
 
-                        # Switch immediately to recording caller's speech without losing audio
                         is_speaking = True
-                        speech_frames = 3
+                        speech_frames = 2
                         silence_frames = 0
                         interrupt_frames = 0
                         audio_buffer.clear()
@@ -559,41 +842,30 @@ class WhatsAppCallManager:
                         continue
                 else:
                     interrupt_frames = 0
-                # Echo suppression while AI speaks
                 continue
             else:
                 interrupt_frames = 0
 
-            # 6. Standard Voice Activity Detection when AI is listening
-            if rms > VAD_THRESHOLD:
+            if rms > vad_threshold:
                 speech_frames += 1
                 silence_frames = 0
-                if not is_speaking and speech_frames >= 3:  # Require 60ms of continuous human voice
+                if not is_speaking and speech_frames >= 2:
                     is_speaking = True
                     audio_buffer.clear()
-                    # Prepend pre-roll frames so opening syllables are preserved
                     for pr_chunk in pre_roll:
                         audio_buffer.extend(pr_chunk)
-                    logger.info("caller_started_speaking", rms=rms, threshold=round(VAD_THRESHOLD, 1))
+                    logger.info("caller_started_speaking", rms=rms, threshold=round(vad_threshold, 1))
             else:
                 if is_speaking:
                     silence_frames += 1
-                    # Natural conversational pause threshold:
-                    # 28 frames * 20ms = 560ms of silence ensures caller is completely done talking and not cut off mid-thought
-                    pause_threshold = 28
-
-                    if silence_frames >= pause_threshold:
+                    if silence_frames >= 18:  # 360ms crisp turn endpointing
                         is_speaking = False
                         speech_frames = 0
                         silence_frames = 0
-                        duration_sec = round(len(audio_buffer) / (16000 * 2), 2)
-                        logger.info("caller_finished_speaking", buffer_size=len(audio_buffer), duration_sec=duration_sec)
-
                         segment_bytes = bytes(audio_buffer)
                         audio_buffer.clear()
 
-                        # Minimum audio duration: 500ms (rejects brief clicks, mic taps, throat clears)
-                        if len(segment_bytes) >= 16000 * 2 * 0.5:
+                        if len(segment_bytes) >= 16000 * 2 * 0.45:
                             prev_task = self.call_turn_tasks.get(call_id)
                             if prev_task and not prev_task.done():
                                 prev_task.cancel()
@@ -606,7 +878,7 @@ class WhatsAppCallManager:
             if is_speaking:
                 audio_buffer.extend(raw_bytes)
 
-        logger.info("caller_audio_processing_loop_ended", call_id=call_id)
+        logger.info("caller_audio_fallback_loop_ended", call_id=call_id)
 
     async def _handle_user_turn(
         self,
@@ -616,12 +888,8 @@ class WhatsAppCallManager:
         ai_track: AIAudioTrack,
         stt: Any,
     ) -> None:
-        """
-        Transcribe user speech, query Anand Kumar agent with full conversation history,
-        and synthesize speech with low latency.
-        """
+        """Fallback STT -> LLM -> TTS handler when Realtime WS is unavailable."""
         try:
-            # 1. Prepare 16kHz Mono WAV container
             wav_io = io.BytesIO()
             with wave.open(wav_io, "wb") as wf:
                 wf.setnchannels(1)
@@ -630,76 +898,46 @@ class WhatsAppCallManager:
                 wf.writeframes(pcm_16k_bytes)
             wav_bytes = wav_io.getvalue()
 
-            # Save debug WAV for inspection
-            try:
-                with open("call_debug_user_last.wav", "wb") as f:
-                    f.write(wav_bytes)
-            except Exception:
-                pass
-
             user_text = ""
             client = get_openai_client()
 
-            # Priority 1: OpenAI Whisper (understands English, Indian accents, Hindi, Hinglish)
             if client:
                 try:
                     resp = await client.audio.transcriptions.create(
-                        model="whisper-1",
+                        model="gpt-4o-mini-transcribe",
                         file=("audio.wav", wav_bytes, "audio/wav"),
-                        prompt=(
-                            "Anand Kumar, Associative Technologies Pune. Custom software, mobile apps, Flutter, React, websites, AI, pricing, jobs. English, Hindi."
-                        ),
+                        prompt="Anand Kumar, Associative Technologies Pune. Software, mobile apps, Flutter, AI, pricing, jobs. English or Hindi.",
                         temperature=0.0,
                     )
                     user_text = resp.text.strip()
                     logger.info("whisper_transcription_result", call_id=call_id, recognized_text=user_text)
                 except Exception as e:
-                    logger.warning("openai_whisper_error_trying_fallback", error=str(e))
+                    logger.warning("openai_stt_error_trying_fallback", error=str(e))
 
-            # Priority 2: Local Faster-Whisper fallback
             if not user_text:
                 try:
                     transcription = await stt.transcribe(wav_bytes)
                     user_text = transcription.text.strip() if transcription else ""
-                    logger.info("local_whisper_transcription_result", call_id=call_id, recognized_text=user_text)
                 except Exception as e:
                     logger.warning("local_whisper_error", error=str(e))
 
             if not user_text or len(user_text.strip()) < 2:
-                logger.debug("call_stt_silence_or_empty_ignored")
                 return
 
             cleaned = user_text.lower().strip(" .,!?:;\n\t\"'")
-            logger.info("whatsapp_call_caller_spoke", call_id=call_id, text=user_text)
-
-            # Filter pure noise hallucinations & non-speech transcripts
-            NOISE_PHRASES = {
+            noise_phrases = {
                 "", "thank you for watching", "thanks for watching", "subtitles by",
                 "amara.org", "[silence]", "[applause]", "you", "bye", "thank you.",
                 "so", "the end", "transcription by", "music", "[music]", "[laughter]",
-                "laughter", "cough", "throat clearing", "applause", "hmm", "um", "uh", "ah"
+                "laughter", "cough", "throat clearing", "applause", "hmm", "um", "uh", "ah",
             }
-            if cleaned in NOISE_PHRASES:
-                logger.debug("call_noise_ignored", text=user_text)
+            if cleaned in noise_phrases:
                 return
 
-            # Check-in greetings
-            if cleaned in ("hello", "hello?", "hi", "hey", "are you there", "are you there?", "sun rahe ho", "kya aap sun rahe ho"):
-                quick_reply = "Yes, I am listening! Please tell me, how can I assist you with your project today?"
-                if call_id in self.call_history:
-                    self.call_history[call_id].append({"role": "user", "content": user_text})
-                    self.call_history[call_id].append({"role": "assistant", "content": quick_reply})
-                await self._synthesize_and_speak(ai_track, quick_reply)
-                return
-
-            # 2. Record caller question into conversation history
             if call_id not in self.call_history:
-                self.call_history[call_id] = [
-                    {"role": "assistant", "content": DEFAULT_GREETING}
-                ]
+                self.call_history[call_id] = [{"role": "assistant", "content": DEFAULT_GREETING}]
             self.call_history[call_id].append({"role": "user", "content": user_text})
 
-            # 3. Stream Response with Full Context and Real-Time Sentence TTS
             if client:
                 await self._stream_response_and_speak(user_text, ai_track, call_id, client)
             else:
@@ -709,12 +947,11 @@ class WhatsAppCallManager:
                     system_prompt=VOICE_SYSTEM_PROMPT,
                     user_message=user_text,
                     temperature=0.3,
-                    max_tokens=60,
+                    max_tokens=70,
                 )
                 ai_text = ai_resp.content.strip()
                 self.call_history[call_id].append({"role": "assistant", "content": ai_text})
                 await self._synthesize_and_speak(ai_track, ai_text)
-
         except asyncio.CancelledError:
             logger.info("user_turn_cancelled_due_to_interruption", call_id=call_id)
         except Exception as e:
@@ -727,14 +964,9 @@ class WhatsAppCallManager:
         call_id: str,
         client: Any,
     ) -> None:
-        """
-        Stream tokens from LLM using full conversation history and synthesize
-        each complete sentence immediately with high-fidelity anti-aliasing.
-        """
-        # Retrieve recent history (sliding window of last 8 turns = 4 full exchanges)
+        """Stream LLM sentences and pipeline TTS generation concurrently."""
         history = self.call_history.get(call_id, [])
         recent_history = history[-8:] if len(history) > 8 else list(history)
-
         messages = [{"role": "system", "content": VOICE_SYSTEM_PROMPT}] + recent_history
 
         try:
@@ -748,7 +980,8 @@ class WhatsAppCallManager:
 
             current_sentence = ""
             delimiters = (".", "!", "?", "\n")
-            full_reply = []
+            full_reply: list[str] = []
+            tts_tasks: list[asyncio.Task[tuple[bytes | None, int]]] = []
 
             async for chunk in stream:
                 delta = chunk.choices[0].delta.content or ""
@@ -757,41 +990,30 @@ class WhatsAppCallManager:
                 current_sentence += delta
                 full_reply.append(delta)
 
-                # Synthesize on complete grammatical sentence
-                if any(d in current_sentence for d in delimiters) and len(current_sentence.strip()) >= 15:
-                    sentence_to_play = current_sentence.strip()
+                if any(d in current_sentence for d in delimiters) and len(current_sentence.strip()) >= 12:
+                    sentence = current_sentence.strip()
                     current_sentence = ""
-                    await self._synthesize_and_speak(ai_track, sentence_to_play)
+                    tts_tasks.append(asyncio.create_task(self._generate_pcm_speech(sentence)))
 
-            # Synthesize any trailing text
             if current_sentence.strip():
-                await self._synthesize_and_speak(ai_track, current_sentence.strip())
+                tts_tasks.append(asyncio.create_task(self._generate_pcm_speech(current_sentence.strip())))
+
+            # Queue synthesized sentences in order without blocking parallel TTS generation
+            for t in tts_tasks:
+                pcm_bytes, rate = await t
+                if pcm_bytes:
+                    ai_track.queue_pcm_audio(pcm_bytes, in_sample_rate=rate)
 
             complete_ai_text = "".join(full_reply).strip()
-            if complete_ai_text:
-                if call_id in self.call_history:
-                    self.call_history[call_id].append({"role": "assistant", "content": complete_ai_text})
-                logger.info("streamed_voice_turn_completed", call_id=call_id, ai_reply=complete_ai_text)
-            else:
-                fallback_text = "I hear you. Could you please share more details about what you need?"
-                if call_id in self.call_history:
-                    self.call_history[call_id].append({"role": "assistant", "content": fallback_text})
-                await self._synthesize_and_speak(ai_track, fallback_text)
-
+            if complete_ai_text and call_id in self.call_history:
+                self.call_history[call_id].append({"role": "assistant", "content": complete_ai_text})
         except asyncio.CancelledError:
-            logger.info("streaming_turn_cancelled", call_id=call_id)
             raise
         except Exception as e:
             logger.error("error_in_streaming_turn", call_id=call_id, error=str(e))
-            fallback_text = "Associative provides custom software, mobile apps, and AI solutions. How can we help with your project?"
-            if call_id in self.call_history:
-                self.call_history[call_id].append({"role": "assistant", "content": fallback_text})
-            await self._synthesize_and_speak(ai_track, fallback_text)
 
     async def _synthesize_and_speak(self, ai_track: AIAudioTrack, text: str) -> None:
-        """
-        Synthesize text into speech and queue to the caller's audio track.
-        """
+        """Synthesize text into speech and queue to the caller's audio track."""
         clean_text = text.strip()
         if not clean_text:
             return
@@ -803,26 +1025,18 @@ class WhatsAppCallManager:
             logger.info("speech_streamed_to_call", bytes_len=len(pcm_bytes))
             return
 
-        # Fallback audible pleasant chime so caller knows line is live
-        try:
-            import math
-            samples = bytearray()
-            for i in range(16000):  # 1-second chime
-                freq = 523.25 if i < 8000 else 659.25  # C5 then E5
-                val = int(4000 * math.sin(2 * math.pi * freq * i / 16000))
-                samples.extend(val.to_bytes(2, byteorder="little", signed=True))
-            ai_track.queue_pcm_audio(bytes(samples), in_sample_rate=16000)
-            logger.info("chime_streamed_to_call")
-        except Exception as e:
-            logger.error("all_tts_fallbacks_failed", error=str(e))
-
     async def _cleanup_call(self, call_id: str) -> None:
-        """
-        Close RTCPeerConnection and release call resources.
-        """
+        """Close RTCPeerConnection, Realtime WS, and release call resources."""
         task = self.call_turn_tasks.pop(call_id, None)
         if task and not task.done():
             task.cancel()
+
+        ws = self.realtime_sockets.pop(call_id, None)
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
 
         pc = self.active_calls.pop(call_id, None)
         self.call_tracks.pop(call_id, None)
