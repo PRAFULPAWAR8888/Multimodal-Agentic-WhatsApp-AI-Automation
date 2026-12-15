@@ -90,6 +90,20 @@ strict = true
 python_version = "3.12"
 ignore_missing_imports = true
 
+[tool.pyrefly]
+python-version = "3.12.0"
+project-includes = ["apps", "src", "tests"]
+project-excludes = ["**/.venv/**", "**/node_modules/**", "**/__pycache__/**"]
+search-path = ["src", "."]
+ignore-missing-imports = ["*"]
+check-unannotated-defs = true
+
+[tool.pyrefly.errors]
+implicit-any-parameter = false
+unannotated-return = false
+implicit-any = false
+no-any-return = false
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"

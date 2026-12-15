@@ -158,7 +158,8 @@ class SentenceTransformerEmbedding:
             )
 
             # Convert numpy array to Python list of lists
-            return embeddings.tolist()
+            from typing import cast
+            return cast(list[list[float]], embeddings.tolist())
 
         except Exception as exc:
             latency_ms = round((time.monotonic() - start) * 1000)

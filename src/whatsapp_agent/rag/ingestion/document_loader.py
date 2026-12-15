@@ -47,7 +47,8 @@ class PDFLoader:
             doc = fitz.open(stream=pdf_bytes, filetype="pdf")
             page_count = len(doc)
             for page in doc:
-                text.append(page.get_text())
+                page_text = page.get_text()
+                text.append(page_text if isinstance(page_text, str) else str(page_text))
             doc.close()
             
         full_text = "\n".join(text)

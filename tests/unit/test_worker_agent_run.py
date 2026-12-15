@@ -92,6 +92,7 @@ async def test_run_agent_success():
             assert mock_agent_run.prompt_tokens == 100
             assert mock_agent_run.completion_tokens == 50
             assert mock_agent_run.model_latency_ms == 150
+            assert mock_agent_run.total_latency_ms is not None
             assert mock_agent_run.total_latency_ms >= 0
             assert mock_agent_run.completed_at is not None
 

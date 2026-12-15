@@ -123,7 +123,8 @@ def get_logger(name: str) -> structlog.stdlib.BoundLogger:
         logger = get_logger(__name__)
         logger.info("event_name", key="value")
     """
-    return structlog.get_logger(name)
+    from typing import cast
+    return cast(structlog.stdlib.BoundLogger, structlog.get_logger(name))
 
 
 def bind_request_context(

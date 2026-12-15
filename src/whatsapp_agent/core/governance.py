@@ -25,7 +25,7 @@ class GovernanceError(AppError):
 class TokenEstimator:
     """Estimates token counts using tiktoken (OpenAI tokenizer)."""
     
-    _encoding = None
+    _encoding: tiktoken.Encoding | None = None
     
     @classmethod
     def get_encoding(cls) -> tiktoken.Encoding:

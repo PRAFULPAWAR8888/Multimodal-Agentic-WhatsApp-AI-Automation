@@ -77,7 +77,7 @@ class GoogleCalendarProvider(CalendarProvider):
             return []
 
         try:
-            service = build("calendar", "v3", credentials=creds)
+            service: Any = build("calendar", "v3", credentials=creds)
             day = datetime.datetime.strptime(date_str, "%Y-%m-%d")
             time_min = day.strftime("%Y-%m-%dT00:00:00+05:30")
             time_max = day.strftime("%Y-%m-%dT23:59:59+05:30")
@@ -127,7 +127,7 @@ class GoogleCalendarProvider(CalendarProvider):
             return {"success": False, "error": "Google Calendar is not authenticated. Re-login via /api/v1/calendar/google/login."}
 
         try:
-            service = build("calendar", "v3", credentials=creds)
+            service: Any = build("calendar", "v3", credentials=creds)
 
             start_dt = self._parse_start_dt(date_str, time_str)
             end_dt = start_dt + datetime.timedelta(hours=1)

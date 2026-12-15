@@ -46,8 +46,9 @@ def test_llm_provider_factory_huggingface():
 
 def test_llm_provider_factory_mock():
     """Test factory returns MockLLMProvider for unknown/mock config."""
+    from typing import cast
     settings = get_settings()
-    settings.llm_provider = "invalid_enum_value" # Simulating mock/test scenario
+    settings.llm_provider = cast(LLMProvider, "invalid_enum_value")  # Simulating mock/test scenario
     provider = get_llm_provider()
     
     assert isinstance(provider, LLMGateway)

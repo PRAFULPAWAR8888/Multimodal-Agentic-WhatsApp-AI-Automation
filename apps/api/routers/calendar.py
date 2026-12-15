@@ -99,7 +99,7 @@ async def google_calendar_callback(
     creds_data = {
         "token": credentials.token,
         "refresh_token": credentials.refresh_token,
-        "token_uri": credentials.token_uri,
+        "token_uri": getattr(credentials, "token_uri", "https://oauth2.googleapis.com/token"),
         "client_id": credentials.client_id,
         "client_secret": credentials.client_secret,
         "scopes": credentials.scopes,

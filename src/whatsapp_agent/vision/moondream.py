@@ -91,7 +91,7 @@ class MoondreamProvider:
             latency_ms = round((time.monotonic() - start) * 1000)
             logger.info("moondream_description_complete", latency_ms=latency_ms)
             
-            return description
+            return str(description)
             
         except Exception as exc:
             logger.error("moondream_description_error", error=str(exc), exc_info=exc)

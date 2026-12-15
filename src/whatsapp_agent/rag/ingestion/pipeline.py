@@ -76,7 +76,7 @@ class IngestionPipeline:
             
             # 5. Embed all chunks in batches
             texts = [c.content for c in chunks]
-            embeddings = await self.embedding.embed_texts(texts)
+            embeddings = await self.embedding.embed_batch(texts)
             
             # 6. Store in document_chunks table
             for i, chunk in enumerate(chunks):

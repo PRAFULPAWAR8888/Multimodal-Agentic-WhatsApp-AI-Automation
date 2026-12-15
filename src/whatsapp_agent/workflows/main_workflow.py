@@ -33,7 +33,10 @@ Graph structure:
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
 from whatsapp_agent.agents.state import AgentState
 from whatsapp_agent.agents.supervisor.agent import supervisor_node, supervisor_router
@@ -172,7 +175,7 @@ async def retrieve_context_node(state: AgentState) -> AgentState:
     if not workspace_id or not query:
         return {**state, "rag_context": []}
 
-    chunks = []
+    chunks: list[dict[str, Any]] = []
     try:
         import asyncio
         factory = _get_session_factory()
@@ -335,14 +338,14 @@ async def send_response_node(state: AgentState) -> AgentState:
 
 # ── Graph Assembly ─────────────────────────────────────────────────────────────
 
-def build_workflow() -> StateGraph:
+def build_workflow() -> CompiledStateGraph[Any, Any, Any, Any]:
     """
     Build and compile the full multi-agent LangGraph workflow.
 
     Returns:
         Compiled StateGraph ready for .ainvoke() calls.
     """
-    graph = StateGraph(AgentState)
+    graph: StateGraph[Any, Any, Any, Any] = StateGraph(cast(Any, AgentState))
 
     # ── Add Nodes ──────────────────────────────────────────────────────────────
     graph.add_node("load_profile", load_business_profile_node)
@@ -404,10 +407,10 @@ def build_workflow() -> StateGraph:
 
 
 # Module-level compiled workflow singleton
-_workflow: StateGraph | None = None
+_workflow: CompiledStateGraph[Any, Any, Any, Any] | None = None
 
 
-def get_workflow() -> StateGraph:
+def get_workflow() -> CompiledStateGraph[Any, Any, Any, Any]:
     """Return or build the compiled workflow singleton."""
     global _workflow
     if _workflow is None:

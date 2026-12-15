@@ -56,7 +56,8 @@ class MCPClientManager:
                             item.text if hasattr(item, "text") else str(item)
                             for item in result.content
                         ]
-                    return []
+                    empty_content: list[str] = []
+                    return empty_content
 
                 # Register it in the native ToolRegistry
                 default_registry.register(

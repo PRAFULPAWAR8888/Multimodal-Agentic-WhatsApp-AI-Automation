@@ -23,6 +23,7 @@ async def test_mock_crm_create_and_update_all_lead_fields():
         email="john@example.com",
         reasons_to_reach_us="Initial inquiry"
     )
+    assert lead_id is not None
     assert lead_id == f"LEAD-{phone}"
     
     lead_data = await provider.get_lead(lead_id)
@@ -46,6 +47,7 @@ async def test_mock_crm_create_and_update_all_lead_fields():
     
     # 3. Verify all 4 fields updated
     updated_lead = await provider.get_lead(lead_id)
+    assert updated_lead is not None
     assert updated_lead["client_name"] == "Jonathan Edward Doe"
     assert updated_lead["email"] == "john.updated@company.com"
     assert updated_lead["phone"] == "+19876543210"
@@ -314,9 +316,10 @@ async def test_lead_agent_triggers_lead_auto_update():
 
     with patch("whatsapp_agent.agents.lead.agent.get_llm_provider", return_value=mock_llm):
         with patch("whatsapp_agent.tools.registry.ToolRunner.execute", new_callable=AsyncMock) as mock_execute:
-            res = await lead_agent_node(state)
+            res = await lead_agent_node(state)  # type: ignore[arg-type]
             
-            assert "Thank you Sarah" in res["response_text"]
+            res_text = res.get("response_text") or ""
+            assert "Thank you Sarah" in res_text
             mock_execute.assert_called_once()
             call_kwargs = mock_execute.call_args.kwargs
             assert call_kwargs["tool_name"] == "upsert_lead_record"

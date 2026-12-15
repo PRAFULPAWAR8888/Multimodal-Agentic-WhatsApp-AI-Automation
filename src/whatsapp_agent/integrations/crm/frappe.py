@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from whatsapp_agent.integrations.crm.base import CRMProvider
+from whatsapp_agent.whatsapp.providers.base import SendTextRequest
 from whatsapp_agent.observability.logging import get_logger
 from whatsapp_agent.config.settings import get_settings
 
@@ -67,7 +68,7 @@ class FrappeCRMProvider(CRMProvider):
                 response.raise_for_status()
                 data = response.json()
                 if data.get("data") and len(data["data"]) > 0:
-                    return data["data"][0]
+                    return dict(data["data"][0])
         except Exception as e:
             logger.error("frappe_get_customer_failed", error=str(e))
         return None
@@ -87,7 +88,8 @@ class FrappeCRMProvider(CRMProvider):
             async with httpx.AsyncClient() as client:
                 response = await client.post(url, headers=self._get_headers(), json=payload)
                 response.raise_for_status()
-                return response.json().get("data", {}).get("name")
+                name_val = response.json().get("data", {}).get("name")
+                return str(name_val) if name_val is not None else None
         except Exception as e:
             logger.error("frappe_create_ticket_failed", error=str(e))
         return None
@@ -101,7 +103,8 @@ class FrappeCRMProvider(CRMProvider):
             async with httpx.AsyncClient() as client:
                 response = await client.get(url, headers=self._get_headers())
                 response.raise_for_status()
-                return response.json().get("data", {}).get("status")
+                status_val = response.json().get("data", {}).get("status")
+                return str(status_val) if status_val is not None else None
         except Exception as e:
             logger.error("frappe_get_ticket_status_failed", error=str(e))
         return None
@@ -156,7 +159,7 @@ class FrappeCRMProvider(CRMProvider):
                     except Exception as ne:
                         logger.warning("frappe_create_note_failed_on_new_lead", error=str(ne))
 
-                return lead_id
+                return str(lead_id) if lead_id is not None else None
         except Exception as e:
             logger.error("frappe_create_lead_failed", error=str(e))
         return None
@@ -279,7 +282,7 @@ class FrappeCRMProvider(CRMProvider):
             "fields": json.dumps(["name", "title", "content"])
         }
         res = await client.get(note_url, headers=self._get_headers(), params=params)
-        existing_notes = res.json().get("data", []) if res.status_code == 200 else []
+        existing_notes: list[dict[str, Any]] = res.json().get("data", []) if res.status_code == 200 else []
 
         if address and reason_text:
             formatted_content = f"<p>{reason_text}</p><p><b>Address / Location:</b> {address}</p>"
@@ -368,7 +371,7 @@ class FrappeCRMProvider(CRMProvider):
                             data["reasons_to_reach_us"] = clean_req
                             data["requirement"] = clean_req
 
-                return data
+                return dict(data) if isinstance(data, dict) else None
         except Exception as e:
             logger.error("frappe_get_lead_failed", lead_id=lead_id, error=str(e))
             return None
@@ -453,7 +456,7 @@ class FrappeCRMProvider(CRMProvider):
             # Send the OTP via WhatsApp
             wa_provider = get_whatsapp_provider()
             message = f"🔒 *ERP Security Alert*\n\nYour secure login OTP is: *{otp}*\n\nThis code is valid for 5 minutes. Do not share it with anyone."
-            await wa_provider.send_text_message(phone, message)
+            await wa_provider.send_text_message(SendTextRequest(to=phone, body=message))
             
             logger.info("frappe_send_whatsapp_otp_success", phone=phone)
             return True

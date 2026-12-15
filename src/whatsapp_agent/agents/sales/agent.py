@@ -91,7 +91,7 @@ async def sales_agent_node(state: AgentState) -> AgentState:
             user_message=effective_text,
             conversation_history=state.get("conversation_history", []),
             temperature=0.4, # Slightly higher temperature for more natural sales copy
-            max_tokens=state.get("max_output_tokens"),
+            max_tokens=int(state["max_output_tokens"]) if state.get("max_output_tokens") is not None else None,
         )
 
         latency_ms = round((time.monotonic() - start_time) * 1000)

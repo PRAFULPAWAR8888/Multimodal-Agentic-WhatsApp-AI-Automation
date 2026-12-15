@@ -63,7 +63,7 @@ async def upsert_lead_record(
                     lead.budget = budget
                 if qualification_score is not None:
                     lead.lead_score = max(lead.lead_score or 0, qualification_score)
-                    if lead.lead_score >= 60 and lead.status == LeadStatus.NEW:
+                    if (lead.lead_score or 0) >= 60 and lead.status == LeadStatus.NEW:
                         lead.status = LeadStatus.QUALIFIED
                 await db.commit()
                 lead_id = str(lead.id)

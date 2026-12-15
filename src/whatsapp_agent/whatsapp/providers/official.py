@@ -61,9 +61,10 @@ class OfficialWhatsAppProvider(WhatsAppProvider):
     )
     async def _post(self, url: str, json: dict[str, Any] | None = None, data: Any = None, files: Any = None) -> dict[str, Any]:
         try:
-            response = await self._client.post(url, json=json, data=data, files=files)
-            response.raise_for_status()
-            return response.json()
+            resp = await self._client.post(url, json=json, data=data, files=files)
+            resp.raise_for_status()
+            result: dict[str, Any] = resp.json()
+            return result
         except httpx.HTTPError as e:
             logger.error("whatsapp_api_error", error=str(e))
             raise WhatsAppProviderError(f"WhatsApp API POST failed: {e}") from e
@@ -99,7 +100,7 @@ class OfficialWhatsAppProvider(WhatsAppProvider):
 
     async def send_voice_message(self, request: SendAudioRequest) -> SendMessageResponse:
         url = f"{self._base_url}/{self._phone_number_id}/messages"
-        audio_payload = {"voice": request.voice}
+        audio_payload: dict[str, Any] = {"voice": request.voice}
         if request.media_id:
             audio_payload["id"] = request.media_id
         elif request.link:
@@ -116,7 +117,7 @@ class OfficialWhatsAppProvider(WhatsAppProvider):
 
     async def send_image_message(self, request: SendImageRequest) -> SendMessageResponse:
         url = f"{self._base_url}/{self._phone_number_id}/messages"
-        image_payload = {}
+        image_payload: dict[str, Any] = {}
         if request.media_id:
             image_payload["id"] = request.media_id
         elif request.link:
@@ -135,7 +136,7 @@ class OfficialWhatsAppProvider(WhatsAppProvider):
 
     async def send_document_message(self, request: SendDocumentRequest) -> SendMessageResponse:
         url = f"{self._base_url}/{self._phone_number_id}/messages"
-        document_payload = {}
+        document_payload: dict[str, Any] = {}
         if request.media_id:
             document_payload["id"] = request.media_id
         elif request.link:
@@ -170,7 +171,7 @@ class OfficialWhatsAppProvider(WhatsAppProvider):
         media_info = await self.get_media_info(media_id)
         # Download requires Bearer token
         response = await self._get(media_info.url)
-        return response.content
+        return bytes(response.content)
 
     async def upload_media(self, request: UploadMediaRequest) -> str:
         url = f"{self._base_url}/{self._phone_number_id}/media"
@@ -189,7 +190,7 @@ class OfficialWhatsAppProvider(WhatsAppProvider):
             response = await client_multipart.post(url, data=data, files=files)
             response.raise_for_status()
             resp_data = response.json()
-            return resp_data["id"]
+            return str(resp_data["id"])
         except httpx.HTTPError as e:
             logger.error("whatsapp_api_error", error=str(e))
             raise WhatsAppProviderError(f"WhatsApp API POST failed: {e}") from e

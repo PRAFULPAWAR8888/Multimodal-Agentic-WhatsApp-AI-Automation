@@ -110,7 +110,7 @@ async def list_leads(
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
-):
+) -> List[LeadResponse]:
     """Retrieve leads with flexible search, filtering, and pagination."""
     stmt = select(Lead)
 
@@ -176,7 +176,7 @@ async def list_leads(
 async def get_lead_stats(
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
-):
+) -> LeadStatsResponse:
     """Get aggregated metrics on leads, qualification conversion, and CRM sync rate."""
     all_leads = (await db.execute(select(Lead))).scalars().all()
     total = len(all_leads)
@@ -216,7 +216,7 @@ async def create_lead(
     lead_in: LeadCreate,
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
-):
+) -> LeadResponse:
     """Create a new lead manually in the CRM."""
     from whatsapp_agent.database.models import WorkspaceMember
 
@@ -286,7 +286,7 @@ async def update_lead(
     lead_in: LeadUpdate,
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
-):
+) -> LeadResponse:
     """Update lead details, pipeline status, or qualification score."""
     lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
     if not lead:
@@ -357,7 +357,7 @@ async def delete_lead(
     lead_id: uuid.UUID,
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
-):
+) -> dict[str, str]:
     """Delete a lead record."""
     lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
     if not lead:
@@ -373,7 +373,7 @@ async def sync_lead_to_crm(
     lead_id: uuid.UUID,
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
-):
+) -> dict[str, Any]:
     """Trigger direct Frappe Cloud CRM synchronization for this lead."""
     from whatsapp_agent.integrations.crm.factory import get_crm_provider
 

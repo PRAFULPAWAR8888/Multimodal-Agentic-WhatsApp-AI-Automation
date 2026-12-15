@@ -148,7 +148,8 @@ def create_application() -> FastAPI:
 
     # ── Exception Handlers ─────────────────────────────────────────────────────
     register_exception_handlers(app)
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    from typing import Any, cast
+    app.add_exception_handler(RateLimitExceeded, cast(Any, _rate_limit_exceeded_handler))
 
     # ── Rate Limiting Middleware ───────────────────────────────────────────────
     app.state.limiter = limiter

@@ -38,7 +38,7 @@ async def get_invoice_details_with_otp(invoice_id: str, phone: str) -> dict[str,
 async def request_whatsapp_otp(phone: str) -> bool:
     """Request an OTP to be sent to the given WhatsApp number."""
     crm = get_crm_provider()
-    return await crm.send_whatsapp_otp(phone)
+    return bool(await crm.send_whatsapp_otp(phone))
 
 @mcp.tool()
 async def verify_whatsapp_otp(phone: str, otp: str) -> bool:

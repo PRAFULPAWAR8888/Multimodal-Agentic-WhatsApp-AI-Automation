@@ -2,6 +2,9 @@ import pytest
 import json
 from unittest.mock import AsyncMock, patch, MagicMock
 
+from typing import Any, cast
+
+from whatsapp_agent.agents.state import AgentState
 from whatsapp_agent.agents.supervisor.agent import supervisor_node
 from whatsapp_agent.agents.crm.agent import crm_agent_node
 from whatsapp_agent.integrations.crm.mock import MockCRMProvider
@@ -80,12 +83,13 @@ async def test_supervisor_routes_to_crm_for_project_development_and_updates():
             "Would you like to schedule a quick consultation call to discuss scope and timeline?"
         )
     )
+    empty_tool_calls: list[dict[str, Any]] = []
     mock_crm_llm.complete_with_tools.side_effect = [
         (MagicMock(content=None), [mock_crm_tool_call]),
-        (mock_crm_turn_1_reply, [])
+        (mock_crm_turn_1_reply, empty_tool_calls),
     ]
 
-    crm_state = {**supervisor_result, **state_turn_1}
+    crm_state = cast(AgentState, {**supervisor_result, **state_turn_1})
 
     with patch("whatsapp_agent.agents.crm.agent.get_llm_provider", return_value=mock_crm_llm):
         with patch("whatsapp_agent.tools.definitions.crm_tools.get_crm_provider", return_value=mock_crm_provider):
@@ -101,8 +105,9 @@ async def test_supervisor_routes_to_crm_for_project_development_and_updates():
     assert "AI WhatsApp chatbot with ERPNext integration" in stored_lead["reasons_to_reach_us"]
 
     # Verify Client received feedback confirming the update
-    assert "registered your project requirements in our CRM" in crm_result["response_text"]
-    assert "Dr. Ramesh" in crm_result["response_text"]
+    crm_resp_text = crm_result.get("response_text") or ""
+    assert "registered your project requirements in our CRM" in crm_resp_text
+    assert "Dr. Ramesh" in crm_resp_text
 
     # ── Turn 2: Client wants to schedule a meeting after onboarding ───────────
     turn_2_message = "Yes, please schedule a consultation call for tomorrow at 3 PM."
@@ -152,6 +157,8 @@ async def test_crm_agent_5_field_onboarding_and_feedback():
     """
     client_phone = "+919811223344"
     mock_crm_provider = MockCRMProvider()
+    empty_history: list[dict[str, str]] = []
+    empty_tool_calls: list[dict[str, Any]] = []
 
     # Turn 1: Client says "I want to develop a project"
     state_turn_1 = {
@@ -159,7 +166,7 @@ async def test_crm_agent_5_field_onboarding_and_feedback():
         "contact_wa_id": client_phone,
         "raw_text": "I want to develop a project",
         "effective_text": "I want to develop a project",
-        "conversation_history": [],
+        "conversation_history": empty_history,
         "business_profile": {
             "business_name": "Associative Tech",
             "ai_persona_name": "Associative Consultant",
@@ -182,19 +189,20 @@ async def test_crm_agent_5_field_onboarding_and_feedback():
     mock_llm_turn_1 = AsyncMock()
     mock_llm_turn_1.complete_with_tools.return_value = (
         MagicMock(content=turn_1_reply_content),
-        []
+        empty_tool_calls,
     )
 
     with patch("whatsapp_agent.agents.crm.agent.get_llm_provider", return_value=mock_llm_turn_1):
         with patch("whatsapp_agent.tools.definitions.crm_tools.get_crm_provider", return_value=mock_crm_provider):
-            res_turn_1 = await crm_agent_node(state_turn_1)
+            res_turn_1 = await crm_agent_node(cast(AgentState, state_turn_1))
 
     # Verify Turn 1 asks for all 5 required fields in proper format
-    assert "*Full Name*" in res_turn_1["response_text"]
-    assert "*Email Address*" in res_turn_1["response_text"]
-    assert "*Phone Number*" in res_turn_1["response_text"]
-    assert "*Address / Location" in res_turn_1["response_text"]
-    assert "*Reason to Reach Us" in res_turn_1["response_text"]
+    turn_1_resp_text = res_turn_1.get("response_text") or ""
+    assert "*Full Name*" in turn_1_resp_text
+    assert "*Email Address*" in turn_1_resp_text
+    assert "*Phone Number*" in turn_1_resp_text
+    assert "*Address / Location" in turn_1_resp_text
+    assert "*Reason to Reach Us" in turn_1_resp_text
 
     # Turn 2: Client provides all 5 details
     turn_2_message = (
@@ -248,12 +256,12 @@ async def test_crm_agent_5_field_onboarding_and_feedback():
     mock_llm_turn_2 = AsyncMock()
     mock_llm_turn_2.complete_with_tools.side_effect = [
         (MagicMock(content=None), [mock_crm_tool_call]),
-        (MagicMock(content=turn_2_reply_content), [])
+        (MagicMock(content=turn_2_reply_content), empty_tool_calls),
     ]
 
     with patch("whatsapp_agent.agents.crm.agent.get_llm_provider", return_value=mock_llm_turn_2):
         with patch("whatsapp_agent.tools.definitions.crm_tools.get_crm_provider", return_value=mock_crm_provider):
-            res_turn_2 = await crm_agent_node(state_turn_2)
+            res_turn_2 = await crm_agent_node(cast(AgentState, state_turn_2))
 
     # Verify CRM Lead was updated with all 5 fields
     stored_lead = await mock_crm_provider.get_lead(f"LEAD-{client_phone}")
@@ -265,8 +273,9 @@ async def test_crm_agent_5_field_onboarding_and_feedback():
     assert stored_lead["reasons_to_reach_us"] == "Custom Real Estate CRM portal with WhatsApp notifications"
 
     # Verify Client received confirmation feedback
-    assert "Rajesh Sharma" in res_turn_2["response_text"]
-    assert "rajesh@techcorp.in" in res_turn_2["response_text"]
-    assert "Hinjewadi, Pune" in res_turn_2["response_text"]
-    assert "successfully recorded" in res_turn_2["response_text"]
+    turn_2_resp_text = res_turn_2.get("response_text") or ""
+    assert "Rajesh Sharma" in turn_2_resp_text
+    assert "rajesh@techcorp.in" in turn_2_resp_text
+    assert "Hinjewadi, Pune" in turn_2_resp_text
+    assert "successfully recorded" in turn_2_resp_text
 

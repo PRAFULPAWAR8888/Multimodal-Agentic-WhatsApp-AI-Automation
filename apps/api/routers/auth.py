@@ -1,7 +1,8 @@
 """
 FastAPI router for Authentication and Authorization API.
 """
-from fastapi import APIRouter, Depends, status
+import uuid
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field, field_validator
 import re
 from typing import Optional
@@ -81,7 +82,9 @@ async def register(
     
     # We need to fetch the newly created user and workspace to return them
     user = await auth_service.user_repo.get_by_email(request.email)
-    workspace = await auth_service.workspace_repo.get_by_id(result.workspace_id)
+    workspace = await auth_service.workspace_repo.get_by_id(uuid.UUID(result.workspace_id))
+    if user is None or workspace is None:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Registration record missing")
     
     return RegisterResponse(
         access_token=result.tokens.access_token,
@@ -112,6 +115,8 @@ async def login(
     auth_service = AuthService(db)
     tokens = await auth_service.login(request.email, request.password)
     user = await auth_service.user_repo.get_by_email(request.email)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
     
     from sqlalchemy import select
     from whatsapp_agent.database.models import Workspace, WorkspaceMember

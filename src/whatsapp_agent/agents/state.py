@@ -11,11 +11,10 @@ State is immutable within a node — nodes return partial updates.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
-from typing_extensions import TypedDict
 
 
 class AgentState(TypedDict, total=False):
@@ -177,6 +176,13 @@ class AgentState(TypedDict, total=False):
 
     retry_count: int
     """Number of retries attempted for this run."""
+
+    # ── Runtime Governance & Fast-Path Overrides ───────────────────────────────
+    max_output_tokens: int | None
+    """Optional token budget cap applied to specialized agents."""
+
+    deterministic_response_trigger: bool
+    """Whether supervisor triggered a deterministic fast-path response."""
 
 
 def create_initial_state(

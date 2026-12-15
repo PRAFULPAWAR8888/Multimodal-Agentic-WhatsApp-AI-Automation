@@ -62,9 +62,10 @@ async def test_crm_agent_updates_lead_fields():
         )
     )
 
+    empty_calls: list[dict[str, object]] = []
     mock_llm.complete_with_tools.side_effect = [
         (mock_llm_response_1, [mock_tool_call]),
-        (mock_llm_response_2, [])
+        (mock_llm_response_2, empty_calls),
     ]
 
     mock_runner = AsyncMock()
@@ -88,5 +89,6 @@ async def test_crm_agent_updates_lead_fields():
             assert tool_args["reasons_to_reach_us"] == "Build an automated AI WhatsApp agent"
 
             # 2. Verify Agent output response
-            assert "successfully updated your details" in result["response_text"]
-            assert "Sarah Connor" in result["response_text"]
+            response_text = result.get("response_text") or ""
+            assert "successfully updated your details" in response_text
+            assert "Sarah Connor" in response_text

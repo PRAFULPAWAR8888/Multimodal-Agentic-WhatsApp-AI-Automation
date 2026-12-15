@@ -99,8 +99,8 @@ class RecursiveTextSplitter:
     
     def _merge_splits(self, splits: list[str], separator: str) -> list[str]:
         """Merge small splits up to chunk_size with overlap."""
-        docs = []
-        current_doc = []
+        docs: list[str] = []
+        current_doc: list[str] = []
         total = 0
         for s in splits:
             _len = self._token_count(s)

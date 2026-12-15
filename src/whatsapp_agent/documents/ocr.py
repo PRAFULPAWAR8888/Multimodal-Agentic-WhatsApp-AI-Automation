@@ -104,7 +104,7 @@ class PaddleOCRProvider:
             latency_ms = round((time.monotonic() - start) * 1000)
             logger.info("paddleocr_extraction_complete", latency_ms=latency_ms, text_length=len(text))
             
-            return text
+            return str(text)
             
         except Exception as exc:
             logger.error("paddleocr_extraction_error", error=str(exc), exc_info=exc)

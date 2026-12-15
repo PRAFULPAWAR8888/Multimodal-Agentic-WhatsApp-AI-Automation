@@ -40,12 +40,12 @@ async def extract_pdf_text(document_bytes: bytes) -> str:
             pymupdf_text = []
             for page in doc:
                 p_text = page.get_text()
-                if p_text:
+                if isinstance(p_text, str) and p_text.strip():
                     pymupdf_text.append(p_text.strip())
             doc.close()
             fallback_result = "\n\n".join(pymupdf_text).strip()
             if fallback_result:
-                return fallback_result
+                return str(fallback_result)
         except Exception as e:
             logger.debug("pymupdf_fallback_failed", error=str(e))
 

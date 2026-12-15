@@ -120,3 +120,21 @@ class CRMProvider(ABC):
         """Verify the OTP sent to a WhatsApp number."""
         pass
 
+    async def apply_for_leave(
+        self, employee_id: str, leave_type: str, from_date: str, to_date: str, reason: str
+    ) -> bool:
+        """Apply for leave in CRM/ERP (optional, supported by ERP providers)."""
+        return False
+
+    async def create_expense_claim(
+        self, employee_id: str, expense_type: str, amount: float, reason: str
+    ) -> bool:
+        """Create an expense claim in CRM/ERP (optional, supported by ERP providers)."""
+        return False
+
+    async def create_support_ticket(
+        self, raised_by: str, subject: str, description: str
+    ) -> bool:
+        """Create an ERP support ticket (optional, supported by ERP providers)."""
+        return False
+

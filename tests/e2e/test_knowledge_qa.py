@@ -1,7 +1,7 @@
 import pytest
 
 from whatsapp_agent.workflows.main_workflow import get_workflow
-from whatsapp_agent.config.settings import get_settings
+from whatsapp_agent.config.settings import WhatsAppProvider, get_settings
 from whatsapp_agent.agents.state import AgentState
 
 @pytest.fixture(autouse=True)
@@ -14,7 +14,7 @@ def setup_mock_env():
     prev_wa = settings.whatsapp_provider
     prev_provider = lp._llm_provider
 
-    settings.whatsapp_provider = "mock"
+    settings.whatsapp_provider = WhatsAppProvider.MOCK
     lp._llm_provider = MockLLMProvider()
     yield
     settings.llm_provider = prev_llm
@@ -49,7 +49,8 @@ async def test_knowledge_qa_flow():
     assert result["escalation_required"] is False
     
     # 2. Verify Knowledge Agent generated a response
-    assert "mock text response" in result["response_text"].lower()
+    response_text = result.get("response_text") or ""
+    assert "mock text response" in response_text.lower()
     
     # 3. Verify the language was detected
     assert result["language_detected"] == "en"

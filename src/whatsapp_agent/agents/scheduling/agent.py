@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime
+from typing import Any
 
 from whatsapp_agent.agents.llm_provider import get_llm_provider
 from whatsapp_agent.agents.state import AgentState
@@ -152,10 +153,11 @@ async def scheduling_agent_node(state: AgentState) -> AgentState:
                 }
 
             # We have tool calls. We execute them and feed the results back.
-            tool_results_content = []
+            tool_results_content: list[str] = []
             
             for tc in tool_calls:
                 fn_name = tc.get("function", {}).get("name")
+                args: dict[str, Any]
                 try:
                     args = json.loads(tc.get("function", {}).get("arguments", "{}"))
                 except json.JSONDecodeError:

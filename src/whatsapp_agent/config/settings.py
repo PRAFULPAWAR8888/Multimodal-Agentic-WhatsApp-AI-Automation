@@ -127,7 +127,9 @@ class AppSettings(BaseSettings):
         """Parse comma-separated origins string into list."""
         if isinstance(v, str):
             return [origin.strip() for origin in v.split(",") if origin.strip()]
-        return v
+        if isinstance(v, list):
+            return [str(item) for item in v]
+        return [str(v)] if v is not None else []
 
     # ── Database ────────────────────────────────────────────────────────────────
     database_url: PostgresDsn = Field(
@@ -274,7 +276,9 @@ class AppSettings(BaseSettings):
         """Parse comma-separated MIME types into list."""
         if isinstance(v, str):
             return [t.strip() for t in v.split(",") if t.strip()]
-        return v
+        if isinstance(v, list):
+            return [str(item) for item in v]
+        return [str(v)] if v is not None else []
 
     # ── Security / Auth ─────────────────────────────────────────────────────────
     jwt_algorithm: str = Field(default="HS256")
@@ -306,6 +310,12 @@ class AppSettings(BaseSettings):
     enable_outbound_campaigns: bool = Field(default=False)
     enable_live_sentiment_analysis: bool = Field(default=False)
     enable_erp_write_actions: bool = Field(default=False)
+
+    # ── Twilio Voice Fallback ───────────────────────────────────────────────────
+    twilio_account_sid: str = Field(default="")
+    twilio_auth_token: str = Field(default="")
+    twilio_phone_number: str = Field(default="")
+    public_server_url: str = Field(default="http://localhost:8000")
 
     @model_validator(mode="after")
     def validate_provider_credentials(self) -> "AppSettings":

@@ -381,7 +381,7 @@ def supervisor_router(state: AgentState) -> str:
     if state.get("escalation_required"):
         return "human_escalation_agent"
 
-    routed = state.get("routed_to_agent", "knowledge")
+    routed = state.get("routed_to_agent") or "knowledge"
     node_map = {
         "knowledge": "knowledge_agent",
         "sales": "sales_agent",

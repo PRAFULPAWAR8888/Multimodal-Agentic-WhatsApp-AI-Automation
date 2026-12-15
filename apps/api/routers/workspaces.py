@@ -286,6 +286,7 @@ async def playground_chat(
         if not effective_raw_text:
             effective_raw_text = media_res["transcription"] or "Voice note received."
 
+    empty_history: list[dict[str, str]] = []
     state = {
         "workspace_id": actual_ws_id,
         "message_id": str(uuid.uuid4()),
@@ -296,12 +297,14 @@ async def playground_chat(
         "image_analysis": media_res["image_analysis"],
         "document_text": media_res["document_text"],
         "input_modality": media_res["modality"],
-        "conversation_history": []
+        "conversation_history": empty_history,
     }
+    from typing import cast
+    from whatsapp_agent.agents.state import AgentState
 
     try:
         workflow = get_workflow()
-        result = await workflow.ainvoke(state)
+        result = await workflow.ainvoke(cast(AgentState, state))
         latency_ms = round((time.monotonic() - start_time) * 1000)
         response_val = result.get("response_text") or "No response generated"
         return {

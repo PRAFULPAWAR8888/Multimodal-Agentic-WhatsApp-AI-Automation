@@ -130,7 +130,7 @@ async def knowledge_agent_node(state: AgentState) -> AgentState:
             user_message=effective_text,
             conversation_history=state.get("conversation_history", []),
             temperature=0.1,  # Low temp for factual responses
-            max_tokens=state.get("max_output_tokens"),
+            max_tokens=int(state["max_output_tokens"]) if state.get("max_output_tokens") is not None else None,
         )
 
         latency_ms = round((time.monotonic() - start_time) * 1000)

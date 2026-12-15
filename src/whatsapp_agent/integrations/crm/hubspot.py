@@ -75,7 +75,8 @@ class HubSpotCRMProvider(CRMProvider):
             async with httpx.AsyncClient() as client:
                 response = await client.post(url, headers=self._get_headers(), json=payload)
                 response.raise_for_status()
-                return response.json().get("id")
+                ticket_id = response.json().get("id")
+                return str(ticket_id) if ticket_id is not None else None
         except Exception as e:
             logger.error("hubspot_create_ticket_failed", error=str(e))
         return None
@@ -86,7 +87,8 @@ class HubSpotCRMProvider(CRMProvider):
             async with httpx.AsyncClient() as client:
                 response = await client.get(url, headers=self._get_headers())
                 response.raise_for_status()
-                return response.json().get("properties", {}).get("hs_pipeline_stage")
+                stage = response.json().get("properties", {}).get("hs_pipeline_stage")
+                return str(stage) if stage is not None else None
         except Exception as e:
             logger.error("hubspot_get_ticket_status_failed", error=str(e))
         return None
@@ -109,12 +111,13 @@ class HubSpotCRMProvider(CRMProvider):
             async with httpx.AsyncClient() as client:
                 response = await client.post(url, headers=self._get_headers(), json=payload)
                 response.raise_for_status()
-                return response.json().get("id")
+                lead_id_val = response.json().get("id")
+                return str(lead_id_val) if lead_id_val is not None else None
         except Exception as e:
             logger.error("hubspot_create_lead_failed", error=str(e))
         return None
 
-    async def update_lead(self, lead_id: str, **kwargs: Any) -> bool:
+    async def update_lead(self, lead_id: str | None = None, **kwargs: Any) -> bool:
         """Update an existing HubSpot contact/lead."""
         if not lead_id:
             return False
@@ -199,7 +202,7 @@ class HubSpotCRMProvider(CRMProvider):
                 data["phone"] = props.get("phone")
                 data["reasons_to_reach_us"] = props.get("message")
                 data["requirement"] = props.get("message")
-                return data
+                return dict(data) if isinstance(data, dict) else None
         except Exception as e:
             logger.error("hubspot_get_lead_failed", lead_id=lead_id, error=str(e))
             return None
