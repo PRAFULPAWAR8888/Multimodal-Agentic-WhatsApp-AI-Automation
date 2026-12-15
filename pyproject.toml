@@ -62,6 +62,7 @@ dependencies = [
     "gtts>=2.5.4",
     "paddlepaddle>=3.3.1",
     "beautifulsoup4>=4.15.0",
+    "scipy>=1.14.0",
 ]
 
 [project.optional-dependencies]
@@ -73,7 +74,8 @@ dev = [
     "factory-boy>=3.3.1",
     "ruff>=0.6.9",
     "mypy>=1.11.2",
-    "pre-commit>=3.8.0"
+    "pre-commit>=3.8.0",
+    "scipy-stubs>=1.18.0",
 ]
 
 [tool.ruff]
