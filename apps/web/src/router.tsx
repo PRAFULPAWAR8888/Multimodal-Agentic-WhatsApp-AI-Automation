@@ -14,15 +14,22 @@ const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'))
 const LoginPage = lazy(() => import('./pages/auth/LoginPage'))
 const RegisterPage = lazy(() => import('./pages/auth/RegisterPage'))
 
-const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
+const useHasValidSession = () => {
   const isAuthenticated = useAuthStore(state => state.isAuthenticated)
-  if (!isAuthenticated) return <Navigate to="/login" replace />
+  const accessToken = useAuthStore(state => state.accessToken)
+  const storedToken = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null
+  return Boolean(isAuthenticated && accessToken && storedToken)
+}
+
+const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
+  const hasSession = useHasValidSession()
+  if (!hasSession) return <Navigate to="/login" replace />
   return <>{children}</>
 }
 
 const PublicRoute = ({ children }: { children: React.ReactNode }) => {
-  const isAuthenticated = useAuthStore(state => state.isAuthenticated)
-  if (isAuthenticated) return <Navigate to="/dashboard" replace />
+  const hasSession = useHasValidSession()
+  if (hasSession) return <Navigate to="/dashboard" replace />
   return <>{children}</>
 }
 

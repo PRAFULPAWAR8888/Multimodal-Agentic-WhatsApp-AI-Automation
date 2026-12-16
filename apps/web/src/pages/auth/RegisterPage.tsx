@@ -29,7 +29,7 @@ export default function RegisterPage() {
         workspace_name: formData.workspaceName || 'My Workspace'
       })
       const data = response.data
-      setAuth(data.user, data.workspace, data.access_token)
+      setAuth(data.user, data.workspace, data.access_token, data.refresh_token)
       navigate('/dashboard')
     } catch (err: any) {
       const msg = err.response?.data?.message || err.response?.data?.detail || 'Registration failed'

@@ -23,7 +23,7 @@ export default function LoginPage() {
       const user = data.user || { id: 'a36883dc-addf-4c3b-bdde-f57af9211453', email, full_name: 'Administrator', is_active: true }
       const workspace = data.workspace || { id: 'fb06fb3d-08f4-454c-9422-50f60c25239c', name: 'Default Workspace', slug: 'default', plan: 'pro' }
       
-      setAuth(user, workspace, data.access_token)
+      setAuth(user, workspace, data.access_token, data.refresh_token)
       navigate('/dashboard')
     } catch (err: any) {
       const msg = err.response?.data?.message || err.response?.data?.detail || 'Invalid email or password'

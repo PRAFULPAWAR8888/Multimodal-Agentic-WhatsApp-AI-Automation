@@ -20,7 +20,8 @@ interface AuthState {
   workspace: Workspace | null
   accessToken: string | null
   isAuthenticated: boolean
-  setAuth: (user: User, workspace: Workspace, token: string) => void
+  setAuth: (user: User, workspace: Workspace, token: string, refreshToken?: string) => void
+  updateToken: (token: string, refreshToken?: string) => void
   clearAuth: () => void
   setWorkspace: (workspace: Workspace) => void
 }
@@ -32,9 +33,19 @@ export const useAuthStore = create<AuthState>()(
       workspace: null,
       accessToken: null,
       isAuthenticated: false,
-      setAuth: (user, workspace, token) => {
+      setAuth: (user, workspace, token, refreshToken) => {
         localStorage.setItem('access_token', token)
+        if (refreshToken) {
+          localStorage.setItem('refresh_token', refreshToken)
+        }
         set({ user, workspace, accessToken: token, isAuthenticated: true })
+      },
+      updateToken: (token, refreshToken) => {
+        localStorage.setItem('access_token', token)
+        if (refreshToken) {
+          localStorage.setItem('refresh_token', refreshToken)
+        }
+        set({ accessToken: token, isAuthenticated: true })
       },
       clearAuth: () => {
         localStorage.removeItem('access_token')
@@ -51,6 +62,13 @@ export const useAuthStore = create<AuthState>()(
         accessToken: state.accessToken,
         isAuthenticated: state.isAuthenticated,
       }),
+      onRehydrateStorage: () => (state) => {
+        // Prevent redirect loops when persisted Zustand state outlives localStorage access_token
+        const token = localStorage.getItem('access_token')
+        if (state && state.isAuthenticated && !token) {
+          state.clearAuth()
+        }
+      },
     }
   )
 )
