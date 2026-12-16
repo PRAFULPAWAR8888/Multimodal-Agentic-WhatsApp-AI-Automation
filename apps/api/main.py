@@ -76,6 +76,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.redis_pool = await create_pool(RedisSettings.from_dsn(str(settings.redis_url)))
     logger.info("arq_redis_pool_initialized")
 
+    # Warm up local sentence-transformers embedding model in background so voice/chat RAG stays fast
+    if settings.app_env.value != "test":
+        import asyncio
+        from whatsapp_agent.rag.embedding.sentence_transformers import _load_model
+        asyncio.create_task(asyncio.to_thread(_load_model))
+
     yield
 
     # ── Shutdown ───────────────────────────────────────────────────────────────

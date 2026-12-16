@@ -9,10 +9,11 @@ guardrails/restrictions) consistently across Playground and WhatsApp.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from whatsapp_agent.observability.logging import get_logger
@@ -94,10 +95,13 @@ def build_identity_and_guardrails(
     return "\n".join(lines)
 
 
-def build_voice_prompt_and_greeting(profile: dict[str, Any] | None) -> tuple[str, str, str]:
+def build_voice_prompt_and_greeting(
+    profile: dict[str, Any] | None,
+    knowledge_context: str = "",
+) -> tuple[str, str, str]:
     """
     Build (greeting, voice_system_prompt, stt_hint_prompt) from BusinessProfile
-    for live WhatsApp/Twilio phone calls.
+    and optional workspace Knowledge Base context for live WhatsApp/Twilio phone calls.
     """
     prof = profile or {}
     persona_name = str(prof.get("ai_persona_name") or "AI Assistant").strip()
@@ -127,9 +131,14 @@ def build_voice_prompt_and_greeting(profile: dict[str, Any] | None) -> tuple[str
             f"MANDATORY GUARDRAILS (HIGHEST PRIORITY): {restrictions}. "
             f"Always refer to the company as {business_name} and obey every restriction above."
         )
+    if knowledge_context and knowledge_context.strip():
+        prompt_parts.append(
+            f"WORKSPACE KNOWLEDGE BASE (use these facts to answer caller questions accurately; "
+            f"never fall back to older or unrelated company facts):\n{knowledge_context.strip()}"
+        )
     prompt_parts.append(
         "CONVERSATION STYLE: "
-        "1. Answer the caller's exact question directly in 1 to 2 short spoken sentences (under 30 words). "
+        "1. Answer the caller's exact question directly in 1 to 2 short spoken sentences (under 35 words). "
         "2. Match the caller's language naturally (English, Hindi, Hinglish, Marathi, etc.). "
         "3. No markdown, bullet lists, or robotic filler. "
         "4. If unclear or cut off due to background noise, politely ask them to repeat briefly."
@@ -143,12 +152,186 @@ def build_voice_prompt_and_greeting(profile: dict[str, Any] | None) -> tuple[str
     return greeting, " ".join(prompt_parts), stt_hint
 
 
+async def _find_active_workspace_uuid(
+    db: AsyncSession,
+    workspace_id: str | None = None,
+    phone_number_id: str | None = None,
+) -> uuid.UUID | None:
+    """Resolve the active workspace UUID using explicit context, bound WhatsApp account, or latest profile."""
+    from whatsapp_agent.config.settings import get_settings
+    from whatsapp_agent.database.models import BusinessProfile, WhatsAppAccount, Workspace
+
+    if workspace_id:
+        try:
+            ws_uuid = uuid.UUID(str(workspace_id))
+            exists = (
+                await db.execute(select(Workspace.id).where(Workspace.id == ws_uuid).limit(1))
+            ).scalar_one_or_none()
+            if exists:
+                return exists
+        except Exception as e:
+            logger.error("invalid_workspace_id_for_profile", workspace_id=workspace_id, error=str(e))
+
+    target_phone_id = (phone_number_id or "").strip()
+    if not target_phone_id:
+        try:
+            target_phone_id = (get_settings().whatsapp_phone_number_id or "").strip()
+        except Exception:
+            target_phone_id = ""
+
+    if target_phone_id:
+        acc_ws_id = (
+            await db.execute(
+                select(WhatsAppAccount.workspace_id)
+                .where(WhatsAppAccount.phone_number_id == target_phone_id)
+                .order_by(WhatsAppAccount.is_active.desc(), WhatsAppAccount.updated_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if acc_ws_id:
+            return acc_ws_id
+
+    active_acc_ws = (
+        await db.execute(
+            select(WhatsAppAccount.workspace_id)
+            .where(WhatsAppAccount.is_active.is_(True))
+            .order_by(WhatsAppAccount.updated_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if active_acc_ws:
+        return active_acc_ws
+
+    latest_bp_ws = (
+        await db.execute(
+            select(BusinessProfile.workspace_id)
+            .order_by(desc(BusinessProfile.updated_at))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if latest_bp_ws:
+        return latest_bp_ws
+
+    return (await db.execute(select(Workspace.id).limit(1))).scalar_one_or_none()
+
+
+async def resolve_active_workspace_id(
+    workspace_id: str | None = None,
+    phone_number_id: str | None = None,
+) -> str | None:
+    """Resolve the active workspace UUID string from DB with safe fallback."""
+    from whatsapp_agent.database.session import _get_session_factory
+
+    try:
+        factory = _get_session_factory()
+        async with factory() as db:
+            ws_uuid = await _find_active_workspace_uuid(
+                db,
+                workspace_id=workspace_id,
+                phone_number_id=phone_number_id,
+            )
+            return str(ws_uuid) if ws_uuid else None
+    except Exception as e:
+        logger.debug("resolve_active_workspace_unavailable", error=str(e))
+        return None
+
+
+async def load_voice_knowledge_context(
+    workspace_id: str | uuid.UUID | None,
+    query: str | None = None,
+    *,
+    top_k: int = 5,
+    max_chars: int = 2400,
+) -> str:
+    """
+    Load relevant active Knowledge Base excerpts for the target workspace.
+
+    When `query` is provided, runs fast vector retrieval for the caller's exact question
+    and falls back to recent active workspace chunks if vector search returns nothing.
+    When `query` is omitted, loads representative excerpts from active workspace sources
+    so Realtime speech-to-speech sessions immediately know the latest knowledge base.
+    """
+    if not workspace_id:
+        return ""
+
+    from whatsapp_agent.database.models.knowledge import DocumentChunk, KnowledgeSource, KnowledgeSourceStatus
+    from whatsapp_agent.database.session import _get_session_factory
+    from whatsapp_agent.rag.retrieval.vector_retriever import VectorRetriever
+
+    try:
+        ws_uuid = uuid.UUID(str(workspace_id))
+    except Exception:
+        return ""
+
+    entries: list[str] = []
+    try:
+        factory = _get_session_factory()
+        async with factory() as db:
+            if query and query.strip():
+                try:
+                    retriever = VectorRetriever(db)
+                    chunks = await asyncio.wait_for(
+                        retriever.retrieve_for_agent(
+                            query=query.strip()[:300],
+                            workspace_id=str(ws_uuid),
+                            top_k=top_k,
+                        ),
+                        timeout=6.0,
+                    )
+                    for chunk in chunks:
+                        src = chunk.get("source") or "Knowledge Base"
+                        content = str(chunk.get("content") or "").strip().replace("\n", " ")
+                        if content:
+                            entries.append(f"- [{src}] {content[:450]}")
+                except Exception as rag_exc:
+                    logger.warning("voice_rag_lookup_fallback", workspace_id=str(ws_uuid), error=repr(rag_exc))
+
+            if not entries:
+                stmt = (
+                    select(KnowledgeSource.title, DocumentChunk.content)
+                    .join(DocumentChunk, DocumentChunk.source_id == KnowledgeSource.id)
+                    .where(
+                        KnowledgeSource.workspace_id == ws_uuid,
+                        KnowledgeSource.status == KnowledgeSourceStatus.ACTIVE,
+                        KnowledgeSource.deleted_at.is_(None),
+                    )
+                    .order_by(desc(KnowledgeSource.created_at), DocumentChunk.chunk_index)
+                    .limit(max(top_k * 2, 8))
+                )
+                rows = (await db.execute(stmt)).all()
+                seen_per_source: dict[str, int] = {}
+                for title, content in rows:
+                    count = seen_per_source.get(title, 0)
+                    if count >= 2:
+                        continue
+                    seen_per_source[title] = count + 1
+                    cleaned = str(content or "").strip().replace("\n", " ")
+                    if cleaned:
+                        entries.append(f"- [{title}] {cleaned[:420]}")
+                    if len(entries) >= top_k:
+                        break
+    except Exception as exc:
+        logger.warning("voice_knowledge_context_failed", workspace_id=str(ws_uuid), error=str(exc))
+        return ""
+
+    if not entries:
+        return ""
+
+    assembled: list[str] = []
+    total = 0
+    for entry in entries:
+        if total + len(entry) + 1 > max_chars:
+            break
+        assembled.append(entry)
+        total += len(entry) + 1
+    return "\n".join(assembled)
+
+
 async def load_active_business_profile(
     workspace_id: str | None = None,
     phone_number_id: str | None = None,
 ) -> dict[str, Any]:
     """Load fresh BusinessProfile settings from PostgreSQL with safe defaults."""
-    from whatsapp_agent.database.models import WhatsAppAccount, Workspace
     from whatsapp_agent.database.repositories.workspaces import WorkspaceRepository
     from whatsapp_agent.database.session import _get_session_factory
 
@@ -157,27 +340,17 @@ async def load_active_business_profile(
         factory = _get_session_factory()
         async with factory() as db:
             repo = WorkspaceRepository(db)
-
-            if workspace_id:
-                try:
-                    ws_uuid = uuid.UUID(workspace_id)
-                    profile = await repo.get_business_profile(ws_uuid)
-                except Exception as e:
-                    logger.error("failed_to_load_business_profile", error=str(e))
-
-            if not profile and phone_number_id:
-                acc = (
-                    await db.execute(
-                        select(WhatsAppAccount).where(WhatsAppAccount.phone_number_id == phone_number_id)
-                    )
-                ).scalar_one_or_none()
-                if acc:
-                    profile = await repo.get_business_profile(acc.workspace_id)
-
-            if not profile:
-                default_ws = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
-                if default_ws:
-                    profile = await repo.get_business_profile(default_ws.id)
+            resolved_ws = await _find_active_workspace_uuid(
+                db,
+                workspace_id=workspace_id,
+                phone_number_id=phone_number_id,
+            )
+            if resolved_ws:
+                profile = await repo.get_business_profile(resolved_ws)
+                if profile is not None:
+                    profile["workspace_id"] = str(resolved_ws)
+                else:
+                    profile = {**DEFAULT_BUSINESS_PROFILE, "workspace_id": str(resolved_ws)}
     except Exception as e:
         logger.debug("business_profile_db_unavailable_using_default", error=str(e))
 

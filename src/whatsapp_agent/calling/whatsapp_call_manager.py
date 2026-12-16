@@ -273,6 +273,7 @@ class WhatsAppCallManager:
         self.call_tracks: dict[str, AIAudioTrack] = {}
         self.call_history: dict[str, list[dict[str, str]]] = {}
         self.call_contexts: dict[str, tuple[str, str, str]] = {}
+        self.call_workspaces: dict[str, str] = {}
         self.call_turn_tasks: dict[str, asyncio.Task[None]] = {}
         self.realtime_sockets: dict[str, Any] = {}
         self._cached_greeting_text: str | None = None
@@ -521,10 +522,23 @@ class WhatsAppCallManager:
             from whatsapp_agent.agents.profile_context import (
                 build_voice_prompt_and_greeting,
                 load_active_business_profile,
+                load_voice_knowledge_context,
             )
 
             profile = await load_active_business_profile(phone_number_id=phone_number_id)
-            greeting_text, voice_instructions, stt_hint = build_voice_prompt_and_greeting(profile)
+            resolved_ws_id = str(profile.get("workspace_id") or "")
+            if resolved_ws_id:
+                self.call_workspaces[call_id] = resolved_ws_id
+            kb_context = await load_voice_knowledge_context(
+                resolved_ws_id,
+                query=None,
+                top_k=8,
+                max_chars=3200,
+            )
+            greeting_text, voice_instructions, stt_hint = build_voice_prompt_and_greeting(
+                profile,
+                knowledge_context=kb_context,
+            )
             self.call_contexts[call_id] = (greeting_text, voice_instructions, stt_hint)
 
             self.call_history[call_id] = [
@@ -703,6 +717,7 @@ class WhatsAppCallManager:
                         transcript = (ev.get("transcript") or "").strip()
                         if transcript:
                             logger.info("whatsapp_call_caller_spoke", call_id=call_id, text=transcript)
+                            asyncio.create_task(self._refresh_realtime_kb_instructions(call_id, transcript, ws))
                     elif ev_type == "response.output_audio_transcript.done":
                         reply_text = (ev.get("transcript") or "").strip()
                         if reply_text:
@@ -956,12 +971,13 @@ class WhatsAppCallManager:
                 await self._stream_response_and_speak(user_text, ai_track, call_id, client)
             else:
                 from whatsapp_agent.agents.llm_provider import get_llm_provider
+                live_instructions = await self._build_live_voice_instructions(call_id, user_text)
                 llm = get_llm_provider()
                 ai_resp = await llm.complete(
-                    system_prompt=voice_instructions,
+                    system_prompt=live_instructions,
                     user_message=user_text,
                     temperature=0.3,
-                    max_tokens=70,
+                    max_tokens=80,
                 )
                 ai_text = ai_resp.content.strip()
                 self.call_history[call_id].append({"role": "assistant", "content": ai_text})
@@ -971,6 +987,49 @@ class WhatsAppCallManager:
         except Exception as e:
             logger.error("error_handling_user_turn", call_id=call_id, error=str(e))
 
+    async def _build_live_voice_instructions(self, call_id: str, query_text: str) -> str:
+        """Load fresh workspace profile and query-specific Knowledge Base chunks for a call turn."""
+        try:
+            from whatsapp_agent.agents.profile_context import (
+                build_voice_prompt_and_greeting,
+                load_active_business_profile,
+                load_voice_knowledge_context,
+            )
+
+            ws_id = self.call_workspaces.get(call_id)
+            profile = await load_active_business_profile(workspace_id=ws_id)
+            resolved_ws = ws_id or str(profile.get("workspace_id") or "")
+            kb_context = await load_voice_knowledge_context(
+                resolved_ws,
+                query=query_text,
+                top_k=5,
+                max_chars=2800,
+            )
+            _, instructions, _ = build_voice_prompt_and_greeting(profile, knowledge_context=kb_context)
+            return instructions
+        except Exception as exc:
+            logger.warning("live_voice_instructions_fallback", call_id=call_id, error=str(exc))
+            _, cached_instructions, _ = self.call_contexts.get(
+                call_id,
+                (DEFAULT_GREETING, DEFAULT_VOICE_SYSTEM_PROMPT, DEFAULT_STT_HINT),
+            )
+            return cached_instructions
+
+    async def _refresh_realtime_kb_instructions(self, call_id: str, transcript: str, ws: Any) -> None:
+        """Refresh OpenAI Realtime instructions with query-matched KB chunks after caller speech."""
+        try:
+            updated_instructions = await self._build_live_voice_instructions(call_id, transcript)
+            if call_id in self.active_calls:
+                await ws.send(json.dumps({
+                    "type": "session.update",
+                    "session": {
+                        "type": "realtime",
+                        "instructions": updated_instructions,
+                    },
+                }))
+        except Exception:
+            pass
+
     async def _stream_response_and_speak(
         self,
         user_text: str,
@@ -979,10 +1038,7 @@ class WhatsAppCallManager:
         client: Any,
     ) -> None:
         """Stream LLM sentences and pipeline TTS generation concurrently."""
-        _, voice_instructions, _ = self.call_contexts.get(
-            call_id,
-            (DEFAULT_GREETING, DEFAULT_VOICE_SYSTEM_PROMPT, DEFAULT_STT_HINT),
-        )
+        voice_instructions = await self._build_live_voice_instructions(call_id, user_text)
         history = self.call_history.get(call_id, [])
         recent_history = history[-8:] if len(history) > 8 else list(history)
         messages = [{"role": "system", "content": voice_instructions}] + recent_history
@@ -1060,6 +1116,7 @@ class WhatsAppCallManager:
         self.call_tracks.pop(call_id, None)
         self.call_history.pop(call_id, None)
         self.call_contexts.pop(call_id, None)
+        self.call_workspaces.pop(call_id, None)
         if pc:
             try:
                 await pc.close()

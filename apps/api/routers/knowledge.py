@@ -90,7 +90,12 @@ async def delete_knowledge_source(
     """Delete a knowledge source and associated chunks."""
     from whatsapp_agent.database.models.knowledge import DocumentChunk
     
-    await db.execute(delete(DocumentChunk).where(DocumentChunk.source_id == source_id))
+    await db.execute(
+        delete(DocumentChunk).where(
+            DocumentChunk.source_id == source_id,
+            DocumentChunk.workspace_id == workspace_member.workspace_id,
+        )
+    )
     await db.execute(
         delete(KnowledgeSource)
         .where(KnowledgeSource.id == source_id, KnowledgeSource.workspace_id == workspace_member.workspace_id)

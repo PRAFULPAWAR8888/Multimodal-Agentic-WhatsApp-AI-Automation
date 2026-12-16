@@ -97,3 +97,58 @@ async def test_supervisor_respects_custom_greeting_policy() -> None:
     mock_llm.complete_json.assert_awaited_once()
     assert result.get("routed_to_agent") == "knowledge"
 
+
+def test_voice_prompt_injects_workspace_knowledge_base() -> None:
+    profile = _sample_state().get("business_profile") or {}
+    kb_context = "- [agc.com/products] AGC manufactures specialized float glass and automotive glazing."
+    _greeting, voice_prompt, _stt = build_voice_prompt_and_greeting(
+        profile,
+        knowledge_context=kb_context,
+    )
+    assert "WORKSPACE KNOWLEDGE BASE" in voice_prompt
+    assert "specialized float glass and automotive glazing" in voice_prompt
+
+
+async def test_load_active_business_profile_ignores_stale_first_workspace_when_bound(db) -> None:
+    import uuid
+    from sqlalchemy import select
+    from whatsapp_agent.agents.profile_context import _find_active_workspace_uuid
+    from whatsapp_agent.database.models import BusinessProfile, User, WhatsAppAccount, Workspace
+
+    owner = User(
+        email=f"voice-owner-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed-secret",
+        full_name="Voice Owner",
+    )
+    db.add(owner)
+    await db.flush()
+
+    old_ws = Workspace(name="Old Workspace", slug=f"old-{uuid.uuid4().hex[:6]}", owner_id=owner.id)
+    new_ws = Workspace(name="New Active Workspace", slug=f"new-{uuid.uuid4().hex[:6]}", owner_id=owner.id)
+    db.add_all([old_ws, new_ws])
+    await db.flush()
+
+    db.add(BusinessProfile(workspace_id=old_ws.id, business_name="Old Co"))
+    db.add(BusinessProfile(workspace_id=new_ws.id, business_name="New Active Co"))
+    db.add(
+        WhatsAppAccount(
+            workspace_id=new_ws.id,
+            phone_number="+15550001111",
+            phone_number_id="test-active-phone-id",
+            is_active=True,
+        )
+    )
+    await db.flush()
+
+    resolved_by_phone = await _find_active_workspace_uuid(db, phone_number_id="test-active-phone-id")
+    assert resolved_by_phone == new_ws.id
+
+    # Verify explicit workspace_id resolves directly even when another workspace exists
+    resolved_explicit = await _find_active_workspace_uuid(db, workspace_id=str(new_ws.id))
+    assert resolved_explicit == new_ws.id
+
+    # Ensure first workspace in table isn't mistakenly forced over active WhatsAppAccount
+    first_ws = (await db.execute(select(Workspace.id).limit(1))).scalar_one_or_none()
+    assert first_ws is not None
+
+

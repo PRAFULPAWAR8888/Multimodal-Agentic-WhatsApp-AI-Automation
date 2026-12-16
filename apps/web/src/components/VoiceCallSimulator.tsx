@@ -230,7 +230,8 @@ export default function VoiceCallSimulator({
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
       // Direct connection to port 8000 when running on dev port 5173
       const wsHost = window.location.port === '5173' ? `${window.location.hostname}:8000` : window.location.host
-      const wsUrl = `${wsProtocol}//${wsHost}/ws/twilio/stream`
+      const wsQuery = workspace?.id ? `?workspace_id=${encodeURIComponent(workspace.id)}` : ''
+      const wsUrl = `${wsProtocol}//${wsHost}/ws/twilio/stream${wsQuery}`
 
       const ws = new WebSocket(wsUrl)
       wsRef.current = ws

@@ -47,19 +47,12 @@ async def twilio_media_stream(websocket: WebSocket):
     stt = get_stt_provider()
     tts = get_tts_provider()
     
-    workspace_id = "00000000-0000-0000-0000-000000000001"
-    try:
-        from whatsapp_agent.database.session import _get_session_factory
-        from whatsapp_agent.database.models import Workspace
-        from sqlalchemy import select
-        factory = _get_session_factory()
-        async with factory() as db:
-            ws = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
-            if ws:
-                workspace_id = str(ws.id)
-    except Exception:
-        pass
+    from whatsapp_agent.agents.profile_context import resolve_active_workspace_id
+
+    requested_ws = websocket.query_params.get("workspace_id")
+    workspace_id = await resolve_active_workspace_id(workspace_id=requested_ws) or "00000000-0000-0000-0000-000000000001"
     contact_id = "phone-caller-" + str(uuid.uuid4())[:8]
+    call_history: list[dict[str, str]] = []
 
     async def process_speech_and_respond(mulaw_bytes: bytes, sid: str):
         """Background task to run STT -> LLM -> TTS -> Twilio"""
@@ -86,10 +79,11 @@ async def twilio_media_stream(websocket: WebSocket):
             from whatsapp_agent.agents.profile_context import (
                 build_voice_prompt_and_greeting,
                 load_active_business_profile,
+                load_voice_knowledge_context,
             )
 
-            profile = await load_active_business_profile()
-            _greeting, dynamic_voice_prompt, stt_hint = build_voice_prompt_and_greeting(profile)
+            profile = await load_active_business_profile(workspace_id=workspace_id)
+            _greeting, _base_voice_prompt, stt_hint = build_voice_prompt_and_greeting(profile)
             business_name = str(profile.get("business_name") or "our team")
 
             if settings.openai_api_key:
@@ -164,25 +158,41 @@ async def twilio_media_stream(websocket: WebSocket):
                     pass
                 return
 
-            # 4. Instant Conversational Phone Agent Turn (using live BusinessProfile)
+            # 4. Conversational Phone Agent Turn (live BusinessProfile + workspace RAG Knowledge Base)
             from whatsapp_agent.agents.llm_provider import get_llm_provider
             llm = get_llm_provider()
 
+            kb_context = await load_voice_knowledge_context(
+                workspace_id,
+                query=user_text,
+                top_k=4,
+                max_chars=2000,
+            )
+            _greeting, dynamic_voice_prompt, _ = build_voice_prompt_and_greeting(
+                profile,
+                knowledge_context=kb_context,
+            )
+            recent_history = call_history[-8:] if len(call_history) > 8 else list(call_history)
+
             try:
-                logger.info("twilio_agent_running", stream_sid=sid)
+                logger.info("twilio_agent_running", stream_sid=sid, workspace_id=workspace_id, has_kb=bool(kb_context))
                 ai_resp = await asyncio.wait_for(
                     llm.complete(
                         system_prompt=dynamic_voice_prompt,
                         user_message=user_text,
+                        conversation_history=recent_history,
                         temperature=0.3,
-                        max_tokens=65
+                        max_tokens=90
                     ),
-                    timeout=2.5
+                    timeout=3.5
                 )
                 ai_text = ai_resp.content.strip()
             except Exception as e:
                 logger.warning(f"fast_voice_llm_fallback: {e}")
                 ai_text = f"Hello! Thanks for calling {business_name}. How can I assist you today?"
+
+            call_history.append({"role": "user", "content": user_text})
+            call_history.append({"role": "assistant", "content": ai_text})
 
             logger.info("twilio_ai_replied", text=ai_text, stream_sid=sid)
             try:
@@ -444,12 +454,12 @@ async def synthesize_caller_mulaw(data: dict = Body(...)):
 
 
 @router.get("/voice-call-test", response_class=HTMLResponse)
-async def voice_call_tester_page():
+async def voice_call_tester_page(workspace_id: str | None = None):
     """Interactive Web Phone Simulator with Push-to-Talk, Echo Cancellation, and Live VU Meter."""
     import html
     from whatsapp_agent.agents.profile_context import load_active_business_profile
 
-    profile = await load_active_business_profile()
+    profile = await load_active_business_profile(workspace_id=workspace_id)
     persona_name = str(profile.get("ai_persona_name") or "AI Assistant").strip()
     short_name = persona_name.split()[0] if persona_name else "Assistant"
     business_name = str(profile.get("business_name") or "Our Business").strip()

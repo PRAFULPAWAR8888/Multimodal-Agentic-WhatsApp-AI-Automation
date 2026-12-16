@@ -74,6 +74,8 @@ class VectorRetriever:
             JOIN knowledge_sources s ON c.source_id = s.id
             WHERE c.workspace_id = :workspace_id
               AND c.embedding IS NOT NULL
+              AND s.deleted_at IS NULL
+              AND s.status = 'ACTIVE'
             ORDER BY c.embedding <=> CAST(:query_vector AS vector)
             LIMIT :top_k
         """)
