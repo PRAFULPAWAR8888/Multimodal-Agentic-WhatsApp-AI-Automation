@@ -275,6 +275,8 @@ class WhatsAppCallManager:
         self.call_contexts: dict[str, tuple[str, str, str]] = {}
         self.call_workspaces: dict[str, str] = {}
         self.call_callers: dict[str, str] = {}
+        self.call_phone_numbers: dict[str, str] = {}
+        self.call_pending_end: set[str] = set()
         self.call_turn_tasks: dict[str, asyncio.Task[None]] = {}
         self.realtime_sockets: dict[str, Any] = {}
         self._cached_greeting_text: str | None = None
@@ -497,6 +499,8 @@ class WhatsAppCallManager:
         pc = RTCPeerConnection()
         self.active_calls[call_id] = pc
         self.call_callers[call_id] = caller
+        if phone_number_id:
+            self.call_phone_numbers[call_id] = phone_number_id
 
         ai_track = AIAudioTrack()
         self.call_tracks[call_id] = ai_track
@@ -715,6 +719,9 @@ class WhatsAppCallManager:
                             ai_track.stream_24k_pcm_chunk(base64.b64decode(delta_b64))
                     elif ev_type in ("response.output_audio.done", "response.done"):
                         ai_track.flush_stream()
+                        if call_id in self.call_pending_end:
+                            self.call_pending_end.discard(call_id)
+                            asyncio.create_task(self.terminate_call_after_audio(call_id, ai_track))
                     elif ev_type == "input_audio_buffer.speech_started":
                         logger.info("realtime_caller_speech_started", call_id=call_id)
                         if ai_track.is_playing:
@@ -964,7 +971,7 @@ class WhatsAppCallManager:
             cleaned = user_text.lower().strip(" .,!?:;\n\t\"'")
             noise_phrases = {
                 "", "thank you for watching", "thanks for watching", "subtitles by",
-                "amara.org", "[silence]", "[applause]", "you", "bye", "thank you.",
+                "amara.org", "[silence]", "[applause]", "you",
                 "so", "the end", "transcription by", "music", "[music]", "[laughter]",
                 "laughter", "cough", "throat clearing", "applause", "hmm", "um", "uh", "ah",
             }
@@ -978,7 +985,7 @@ class WhatsAppCallManager:
             if client:
                 await self._stream_response_and_speak(user_text, ai_track, call_id, client)
             else:
-                from whatsapp_agent.calling.voice_tools import run_voice_agent_turn
+                from whatsapp_agent.calling.voice_tools import run_voice_agent_turn, should_end_call
                 live_instructions = await self._build_live_voice_instructions(call_id, user_text)
                 ws_id = self.call_workspaces.get(call_id)
                 caller_phone = self.call_callers.get(call_id) or caller
@@ -995,6 +1002,8 @@ class WhatsAppCallManager:
                 if ai_text:
                     self.call_history[call_id].append({"role": "assistant", "content": ai_text})
                     await self._synthesize_and_speak(ai_track, ai_text)
+                if should_end_call(executed_tools):
+                    await self.terminate_call_after_audio(call_id, ai_track)
         except asyncio.CancelledError:
             logger.info("user_turn_cancelled_due_to_interruption", call_id=call_id)
         except Exception as e:
@@ -1020,6 +1029,9 @@ class WhatsAppCallManager:
         except Exception as exc:
             logger.error("realtime_voice_tool_failed", call_id=call_id, tool=fn_name, error=str(exc))
             result = {"error": str(exc)}
+
+        if isinstance(result, dict) and result.get("end_call") is True:
+            self.call_pending_end.add(call_id)
 
         if call_id not in self.active_calls:
             return
@@ -1097,12 +1109,22 @@ class WhatsAppCallManager:
             "build", "develop", "manufacture", "project", "software", "app", "quote",
             "meeting", "schedule", "appointment", "book", "calendar", "call back",
             "name is", "email", "@", "location", "address", "company", "budget",
+            "bye", "goodbye", "thank", "see you", "talk to you", "that's all", "thats all",
+            "no further question", "no more question", "nice day",
+            "अलविदा", "धन्यवाद", "फिर मिलते", "कल बात", "बस इतना", "शुक्रिया",
+            "पुन्हा भेटूया", "उद्या बोलूया", "बस एवढंच", "नंतर बोलूया",
+            "alvida", "dhanyawad", "phir milte", "kal baat", "bas itna",
+            "punha bhetuya", "udya boluya", "bas evdhach", "nantar boluya",
         )
         text_lower = user_text.lower()
         history = self.call_history.get(call_id, [])
         recent_joined = " ".join(m.get("content", "").lower() for m in history[-4:])
-        if any(cue in text_lower or cue in recent_joined for cue in action_cues):
-            from whatsapp_agent.calling.voice_tools import run_voice_agent_turn
+        from whatsapp_agent.calling.voice_tools import (
+            is_pure_closing_intent,
+            run_voice_agent_turn,
+            should_end_call,
+        )
+        if is_pure_closing_intent(user_text) or any(cue in text_lower or cue in recent_joined for cue in action_cues):
             ai_text, executed_tools = await run_voice_agent_turn(
                 system_prompt=voice_instructions,
                 user_text=user_text,
@@ -1116,6 +1138,8 @@ class WhatsAppCallManager:
                 if call_id in self.call_history:
                     self.call_history[call_id].append({"role": "assistant", "content": ai_text})
                 await self._synthesize_and_speak(ai_track, ai_text)
+            if should_end_call(executed_tools):
+                await self.terminate_call_after_audio(call_id, ai_track)
             return
         history = self.call_history.get(call_id, [])
         recent_history = history[-8:] if len(history) > 8 else list(history)
@@ -1177,6 +1201,48 @@ class WhatsAppCallManager:
             logger.info("speech_streamed_to_call", bytes_len=len(pcm_bytes))
             return
 
+    async def terminate_call_after_audio(self, call_id: str, ai_track: AIAudioTrack) -> None:
+        """Wait for closing audio playback to finish, then terminate the Meta WhatsApp call cleanly."""
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and call_id in self.active_calls:
+            if not ai_track.is_playing and ai_track._queue.empty():
+                break
+            await asyncio.sleep(0.1)
+
+        await asyncio.sleep(0.2)
+        p_id = (
+            self.call_phone_numbers.get(call_id)
+            or os.getenv("WHATSAPP_PHONE_NUMBER_ID")
+            or settings.whatsapp_phone_number_id
+        )
+        token = os.getenv("WHATSAPP_ACCESS_TOKEN") or settings.whatsapp_access_token
+        version = os.getenv("WHATSAPP_API_VERSION", "v25.0")
+
+        if token and p_id:
+            try:
+                terminate_payload = {
+                    "messaging_product": "whatsapp",
+                    "call_id": call_id,
+                    "action": "terminate",
+                }
+                url = f"https://graph.facebook.com/{version}/{p_id}/calls"
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(terminate_payload).encode("utf-8"),
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                    },
+                    method="POST",
+                )
+                loop = asyncio.get_running_loop()
+                await loop.run_in_executor(None, self._send_meta_request, req)
+                logger.info("meta_call_terminated_after_goodbye", call_id=call_id)
+            except Exception as exc:
+                logger.warning("meta_call_terminate_failed", call_id=call_id, error=str(exc))
+
+        await self._cleanup_call(call_id)
+
     async def _cleanup_call(self, call_id: str) -> None:
         """Close RTCPeerConnection, Realtime WS, and release call resources."""
         task = self.call_turn_tasks.pop(call_id, None)
@@ -1196,6 +1262,8 @@ class WhatsAppCallManager:
         self.call_contexts.pop(call_id, None)
         self.call_workspaces.pop(call_id, None)
         self.call_callers.pop(call_id, None)
+        self.call_phone_numbers.pop(call_id, None)
+        self.call_pending_end.discard(call_id)
         if pc:
             try:
                 await pc.close()

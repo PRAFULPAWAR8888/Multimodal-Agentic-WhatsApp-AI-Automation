@@ -116,10 +116,10 @@ async def twilio_media_stream(websocket: WebSocket):
 
             cleaned = user_text.lower().strip(" .,!?:;\n\t\"'")
             WHISPER_NOISE_PHRASES = {
-                "", "you", "thank you", "thank you.", "thanks", "thanks for watching",
+                "", "you", "thanks for watching",
                 "thank you for watching", "thank you for watching.", "subtitles by",
-                "bye", "bye.", "okay", "okay.", "um", "uh", "so", "hello?", "yes", "yeah",
-                "all right", "alright", "silence", "[silence]", "[applause]", "[music]"
+                "um", "uh", "so", "hello?", "yes", "yeah",
+                "silence", "[silence]", "[applause]", "[music]"
             }
             if cleaned in WHISPER_NOISE_PHRASES:
                 logger.debug("twilio_stt_whisper_noise_ignored", text=user_text, stream_sid=sid)
@@ -159,7 +159,7 @@ async def twilio_media_stream(websocket: WebSocket):
                 return
 
             # 4. Conversational Phone Agent Turn (live BusinessProfile + workspace RAG Knowledge Base + CRM/Calendar Tools)
-            from whatsapp_agent.calling.voice_tools import run_voice_agent_turn
+            from whatsapp_agent.calling.voice_tools import run_voice_agent_turn, should_end_call
 
             kb_context = await load_voice_knowledge_context(
                 workspace_id,
@@ -173,6 +173,7 @@ async def twilio_media_stream(websocket: WebSocket):
                 caller_phone=contact_id,
             )
             recent_history = call_history[-8:] if len(call_history) > 8 else list(call_history)
+            call_should_end = False
 
             try:
                 logger.info("twilio_agent_running", stream_sid=sid, workspace_id=workspace_id, has_kb=bool(kb_context))
@@ -186,6 +187,7 @@ async def twilio_media_stream(websocket: WebSocket):
                     ),
                     timeout=10.0,
                 )
+                call_should_end = should_end_call(executed_tools)
                 if executed_tools:
                     logger.info("twilio_voice_tools_executed", tools=[t.get("tool") for t in executed_tools], stream_sid=sid)
             except Exception as e:
@@ -309,6 +311,16 @@ async def twilio_media_stream(websocket: WebSocket):
 
             try:
                 await websocket.send_text(json.dumps({"event": "ai_finished", "streamSid": sid}))
+                if call_should_end:
+                    logger.info("twilio_terminating_call_after_goodbye", stream_sid=sid)
+                    await asyncio.sleep(0.45)
+                    await websocket.send_text(json.dumps({
+                        "event": "call_ended",
+                        "streamSid": sid,
+                        "reason": "caller_completed",
+                    }))
+                    await asyncio.sleep(0.15)
+                    await websocket.close()
             except Exception:
                 pass
 

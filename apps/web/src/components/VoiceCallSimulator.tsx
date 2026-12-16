@@ -58,6 +58,7 @@ export default function VoiceCallSimulator({
   const nextPlayTimeRef = useRef<number>(0)
   const callTimerRef = useRef<any>(null)
   const transcriptEndRef = useRef<HTMLDivElement>(null)
+  const pendingHangupRef = useRef(false)
 
   // State refs to access fresh values inside ScriptProcessorNode callback
   const isConnectedRef = useRef(false)
@@ -264,12 +265,24 @@ export default function VoiceCallSimulator({
             playIncomingMulaw(msg.media.payload)
           } else if (msg.event === 'transcript') {
             addTranscript(msg.role === 'user' ? 'Caller' : shortName, msg.text)
+          } else if (msg.event === 'call_ended') {
+            pendingHangupRef.current = true
+            isConnectedRef.current = false
+            setStatusText('Ending call • Goodbye!')
+            const remainingMs = audioCtxRef.current
+              ? Math.max(250, (nextPlayTimeRef.current - audioCtxRef.current.currentTime) * 1000 + 200)
+              : 350
+            setTimeout(() => {
+              endCall()
+            }, remainingMs)
           } else if (msg.event === 'ai_finished' || msg.event === 'clear') {
-            if (audioCtxRef.current) {
-              nextPlayTimeRef.current = audioCtxRef.current.currentTime
+            if (!pendingHangupRef.current) {
+              if (audioCtxRef.current) {
+                nextPlayTimeRef.current = audioCtxRef.current.currentTime
+              }
+              setIsAiSpeaking(false)
+              setStatusText(currentModeRef.current === 'ptt' ? 'Ready • Hold Space to speak' : 'Listening to you...')
             }
-            setIsAiSpeaking(false)
-            setStatusText(currentModeRef.current === 'ptt' ? 'Ready • Hold Space to speak' : 'Listening to you...')
           }
         } catch (e) {
           console.error('Telephony WebSocket parse error:', e)
@@ -518,6 +531,7 @@ export default function VoiceCallSimulator({
   }
 
   const cleanUpCall = () => {
+    pendingHangupRef.current = false
     setIsConnected(false)
     setIsAiSpeaking(false)
     setIsPttActive(false)

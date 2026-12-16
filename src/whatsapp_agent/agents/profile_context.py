@@ -151,6 +151,15 @@ def build_voice_prompt_and_greeting(
         "3. If the caller wants to schedule a meeting or discovery call, ask for their preferred date and time, check slots using `get_calendar_availability`, and book it using `schedule_meeting` once they confirm. Never claim a meeting is booked without calling `schedule_meeting`."
     )
     prompt_parts.append(
+        "CALL TERMINATION RULES (VERY IMPORTANT): "
+        "1. Continuously understand caller intent and detect when the conversation has naturally ended "
+        "(e.g. English: Bye, Goodbye, Thank you, See you tomorrow, Talk to you later, That's all, Have a nice day, I don't have any further questions; "
+        "Hindi: अलविदा, धन्यवाद, फिर मिलते हैं, कल बात करेंगे, बस इतना ही; "
+        "Marathi: पुन्हा भेटूया, धन्यवाद, उद्या बोलूया, बस एवढंच, नंतर बोलूया). "
+        "2. Do NOT end the call if the caller says 'Thank you' or 'Thanks' while continuing with a question or another request (e.g. 'Thank you, can you also schedule a meeting?'). "
+        "3. Once the caller clearly indicates the conversation is complete, do NOT ask additional questions—give a short, polite closing statement in the caller's language and IMMEDIATELY call `end_call`."
+    )
+    prompt_parts.append(
         "CONVERSATION STYLE: "
         "1. Answer the caller's exact question directly in 1 to 2 short spoken sentences (under 35 words). "
         "2. Match the caller's language naturally (English, Hindi, Hinglish, Marathi, etc.). "

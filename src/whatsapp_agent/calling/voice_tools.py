@@ -73,6 +73,30 @@ _TOOL_SPECS: list[dict[str, Any]] = [
             "required": ["date", "time", "name"],
         },
     },
+    {
+        "name": "end_call",
+        "description": (
+            "Politely end and immediately hang up the phone call ONLY when the caller clearly "
+            "indicates the conversation is complete (e.g., Bye, Goodbye, Thank you with no new request, "
+            "See you tomorrow, Talk to you later, That's all, अलविदा, धन्यवाद, फिर मिलते हैं, "
+            "कल बात करेंगे, बस इतना ही, पुन्हा भेटूया, उद्या बोलूया, बस एवढंच, नंतर बोलूया). "
+            "Do NOT call this if the caller says thanks while continuing to ask a question or request more help."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "closing_message": {
+                    "type": "string",
+                    "description": "Short, polite closing statement in the caller's language with NO questions.",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Reason for ending (e.g. 'caller_goodbye', 'conversation_complete').",
+                },
+            },
+            "required": ["closing_message"],
+        },
+    },
 ]
 
 # OpenAI Chat Completions format
@@ -86,6 +110,137 @@ VOICE_REALTIME_TOOLS: list[dict[str, Any]] = [
 ]
 
 _PLACEHOLDER_PHONES = {"unknown", "none", "not specified", "not provided", "pending", ""}
+
+
+_PURE_CLOSING_PHRASES: tuple[str, ...] = (
+    # English
+    "bye",
+    "bye bye",
+    "goodbye",
+    "good bye",
+    "thank you",
+    "thank you so much",
+    "thank you very much",
+    "thanks",
+    "thanks a lot",
+    "see you tomorrow",
+    "talk to you later",
+    "speak to you later",
+    "that's all",
+    "thats all",
+    "that is all",
+    "that's it",
+    "thats it",
+    "have a nice day",
+    "have a good day",
+    "have a great day",
+    "i don't have any further questions",
+    "i dont have any further questions",
+    "no further questions",
+    "no more questions",
+    "nothing else",
+    "ok bye",
+    "okay bye",
+    "ok thank you",
+    "okay thank you",
+    "ok thanks",
+    "thank you bye",
+    "thanks bye",
+    # Hindi (Devanagari + transliterated)
+    "अलविदा",
+    "धन्यवाद",
+    "फिर मिलते हैं",
+    "कल बात करेंगे",
+    "बस इतना ही",
+    "शुक्रिया",
+    "alvida",
+    "dhanyawad",
+    "dhanyavaad",
+    "shukriya",
+    "phir milte hain",
+    "fir milte hain",
+    "kal baat karenge",
+    "bas itna hi",
+    # Marathi (Devanagari + transliterated)
+    "पुन्हा भेटूया",
+    "उद्या बोलूया",
+    "बस एवढंच",
+    "नंतर बोलूया",
+    "punha bhetuya",
+    "udya boluya",
+    "bas evdhach",
+    "bas evdach",
+    "nantar boluya",
+)
+
+_CONTINUATION_OR_QUESTION_CUES: tuple[str, ...] = (
+    "?", "what", "how", "when", "where", "why", "who", "which", "can ", "could ",
+    "would ", "please ", "tell ", "also ", "one more", "another ", "schedule",
+    "book", "meeting", "appointment", "build", "develop", "manufacture", "price",
+    "cost", "quote", "email", "address", "company", "and ", "but ",
+    "क्या", "कैसे", "कब", "कहाँ", "क्यों", "कौन", "और", "लेकिन", "कृपया", "बताओ", "बताइए",
+    "काय", "कसे", "कधी", "कुठे", "का ", "कोण", "आणि", "पण", "सांगा", "माहिती",
+)
+
+
+def is_pure_closing_intent(user_text: str) -> bool:
+    """
+    Return True only when the utterance is a pure conversation-ending expression
+    without a follow-up question or continuation request.
+    """
+    raw = (user_text or "").strip().lower()
+    if not raw or "?" in raw:
+        return False
+
+    for cue in _CONTINUATION_OR_QUESTION_CUES:
+        if cue in raw:
+            return False
+
+    normalized = raw.replace("'", "").replace("’", "")
+    normalized = re.sub(r"[.,!।;:\"()\-]+", " ", normalized)
+    normalized = " ".join(normalized.split())
+    if not normalized:
+        return False
+
+    if normalized in _PURE_CLOSING_PHRASES:
+        return True
+
+    # Allow two pure closing phrases combined (e.g. "thank you have a nice day", "धन्यवाद अलविदा")
+    words = normalized.split()
+    if len(words) <= 8:
+        remainder = normalized
+        matched_any = False
+        for phrase in sorted(_PURE_CLOSING_PHRASES, key=len, reverse=True):
+            if phrase in remainder:
+                remainder = " ".join(remainder.replace(phrase, " ").split())
+                matched_any = True
+        if matched_any and remainder in {"", "ok", "okay", "alright", "ji", "sir", "maam", "bro", "ok then"}:
+            return True
+
+    return False
+
+
+def _strip_trailing_questions(text: str) -> str:
+    """Ensure a closing response does not end with a follow-up question."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return "Thank you for calling! Have a great day, goodbye."
+    if "?" not in cleaned:
+        return cleaned
+
+    sentences = re.split(r"(?<=[.!?।])\s+", cleaned)
+    non_questions = [s for s in sentences if "?" not in s]
+    if non_questions:
+        return " ".join(non_questions).strip()
+    return "Thank you for calling! Have a great day, goodbye."
+
+
+def should_end_call(executed_tools: list[dict[str, Any]]) -> bool:
+    """Return True when any executed tool signaled that the call should terminate."""
+    return any(
+        isinstance(entry.get("result"), dict) and entry["result"].get("end_call") is True
+        for entry in executed_tools
+    )
 
 
 def _resolve_date_string(raw_date: str | None) -> str:
@@ -256,6 +411,18 @@ async def execute_voice_tool(
 
         return dict(booking_res) if isinstance(booking_res, dict) else {"result": booking_res}
 
+    if tool_name == "end_call":
+        closing_msg = _strip_trailing_questions(
+            str(args.get("closing_message") or "Thank you for calling! Have a great day, goodbye.")
+        )
+        reason = str(args.get("reason") or "caller_goodbye")
+        return {
+            "success": True,
+            "end_call": True,
+            "closing_message": closing_msg,
+            "reason": reason,
+        }
+
     return {"error": f"Unknown voice tool: {tool_name}"}
 
 
@@ -289,9 +456,23 @@ async def run_voice_agent_turn(
         )
 
         if not tool_calls:
-            return resp.content.strip(), executed_tools
+            reply_text = resp.content.strip()
+            if is_pure_closing_intent(user_text) and not executed_tools:
+                clean_closing = _strip_trailing_questions(reply_text)
+                executed_tools.append({
+                    "tool": "end_call",
+                    "result": {
+                        "success": True,
+                        "end_call": True,
+                        "closing_message": clean_closing,
+                        "reason": "caller_goodbye",
+                    },
+                })
+                return clean_closing, executed_tools
+            return reply_text, executed_tools
 
         observations: list[str] = []
+        closing_override: str | None = None
         for tc in tool_calls:
             fn = tc.get("function", {})
             fn_name = str(fn.get("name") or "")
@@ -309,6 +490,11 @@ async def run_voice_agent_turn(
 
             executed_tools.append({"tool": fn_name, "result": result})
             observations.append(f"Tool {fn_name} result: {json.dumps(result)}")
+            if isinstance(result, dict) and result.get("end_call") and result.get("closing_message"):
+                closing_override = str(result["closing_message"])
+
+        if closing_override:
+            return closing_override, executed_tools
 
         working_history.append({"role": "user", "content": current_message})
         working_history.append({"role": "assistant", "content": "Updating CRM and calendar now."})

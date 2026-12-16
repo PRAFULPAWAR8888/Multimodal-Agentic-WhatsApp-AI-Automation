@@ -11,7 +11,9 @@ from whatsapp_agent.calling.voice_tools import (
     VOICE_REALTIME_TOOLS,
     VOICE_TOOL_SCHEMAS,
     execute_voice_tool,
+    is_pure_closing_intent,
     run_voice_agent_turn,
+    should_end_call,
 )
 from whatsapp_agent.calling.whatsapp_call_manager import WhatsAppCallManager
 from whatsapp_agent.database.models import Lead, User, Workspace
@@ -185,8 +187,8 @@ async def test_run_voice_agent_turn_executes_lead_and_meeting_tools() -> None:
     assert "10 AM and 2 PM" in reply
     assert len(executed) == 1
     assert executed[0]["tool"] == "get_calendar_availability"
-    assert len(VOICE_TOOL_SCHEMAS) == 3
-    assert len(VOICE_REALTIME_TOOLS) == 3
+    assert len(VOICE_TOOL_SCHEMAS) == 4
+    assert len(VOICE_REALTIME_TOOLS) == 4
 
 
 async def test_whatsapp_realtime_tool_call_sends_output_and_response_create() -> None:
@@ -221,3 +223,110 @@ async def test_whatsapp_realtime_tool_call_sends_output_and_response_create() ->
     assert first_payload["item"]["type"] == "function_call_output"
     assert first_payload["item"]["call_id"] == "fc_99"
     assert second_payload["type"] == "response.create"
+
+
+def test_multilingual_pure_closing_intent_detection() -> None:
+    """Recognizes English, Hindi, and Marathi closings while ignoring gratitude with follow-ups."""
+    pure_closings = [
+        "Bye.",
+        "Goodbye.",
+        "Thank you.",
+        "See you tomorrow.",
+        "Talk to you later.",
+        "That's all.",
+        "Have a nice day.",
+        "I don't have any further questions.",
+        "अलविदा।",
+        "धन्यवाद।",
+        "फिर मिलते हैं।",
+        "कल बात करेंगे।",
+        "बस इतना ही।",
+        "पुन्हा भेटूया.",
+        "उद्या बोलूया.",
+        "बस एवढंच.",
+        "नंतर बोलूया.",
+    ]
+    for phrase in pure_closings:
+        assert is_pure_closing_intent(phrase) is True, f"Expected pure closing for: {phrase}"
+
+    continuations = [
+        "Thank you, can you also send me your pricing?",
+        "Thanks, I also want to schedule a meeting tomorrow at 2 PM.",
+        "Thank you so much! What products do you manufacture?",
+        "धन्यवाद, मुझे मीटिंग बुक करनी है",
+        "धन्यवाद, मला किंमत सांगाल का?",
+    ]
+    for phrase in continuations:
+        assert is_pure_closing_intent(phrase) is False, f"Must not terminate on continuation: {phrase}"
+
+
+async def test_run_voice_agent_turn_terminates_without_questions_on_end_call() -> None:
+    """When caller ends the call, agent runs end_call, speaks short polite closing, and signals hangup."""
+    usage = LLMUsage(prompt_tokens=30, completion_tokens=15, total_tokens=45)
+    mock_llm = MagicMock()
+    mock_llm.complete_with_tools = AsyncMock(
+        return_value=(
+            LLMResponse(content="", usage=usage, model="gpt-4o-mini", latency_ms=80, finish_reason="tool_calls"),
+            [
+                {
+                    "id": "call_end_1",
+                    "type": "function",
+                    "function": {
+                        "name": "end_call",
+                        "arguments": json.dumps({
+                            "closing_message": "Thank you for calling AGC Technology! Have a nice day, goodbye.",
+                            "reason": "caller_goodbye",
+                        }),
+                    },
+                }
+            ],
+        )
+    )
+
+    with patch("whatsapp_agent.agents.llm_provider.get_llm_provider", return_value=mock_llm):
+        reply, executed = await run_voice_agent_turn(
+            system_prompt="Voice agent prompt",
+            user_text="That's all, goodbye.",
+            workspace_id="00000000-0000-0000-0000-000000000001",
+            caller_phone="+919876543210",
+        )
+
+    assert should_end_call(executed) is True
+    assert "?" not in reply
+    assert "goodbye" in reply.lower()
+
+
+async def test_whatsapp_call_manager_terminates_meta_call_after_audio_drain() -> None:
+    """WhatsAppCallManager posts Meta action=terminate and cleans up call after closing audio."""
+    mgr = WhatsAppCallManager()
+    call_id = "call-end-meta-1"
+    mock_pc = MagicMock()
+    mock_pc.close = AsyncMock()
+    mgr.active_calls[call_id] = mock_pc
+    mgr.call_phone_numbers[call_id] = "1393636220493321"
+    mgr.call_pending_end.add(call_id)
+
+    mock_track = MagicMock()
+    mock_track.is_playing = False
+    mock_track._queue.empty.return_value = True
+
+    sent_payloads: list[dict] = []
+
+    def _capture_req(req):
+        sent_payloads.append(json.loads(req.data.decode("utf-8")))
+        return '{"success": true}'
+
+    with (
+        patch.object(mgr, "_send_meta_request", side_effect=_capture_req),
+        patch("whatsapp_agent.calling.whatsapp_call_manager.os.getenv", side_effect=lambda k, d=None: "test-token" if k == "WHATSAPP_ACCESS_TOKEN" else d),
+    ):
+        await mgr.terminate_call_after_audio(call_id, mock_track)
+
+    assert len(sent_payloads) == 1
+    assert sent_payloads[0] == {
+        "messaging_product": "whatsapp",
+        "call_id": call_id,
+        "action": "terminate",
+    }
+    assert call_id not in mgr.active_calls
+    mock_pc.close.assert_awaited_once()
