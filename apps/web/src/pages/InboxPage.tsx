@@ -314,19 +314,19 @@ export default function InboxPage() {
             </div>
 
             {/* Composer */}
-            <div className="p-3 bg-card border-t border-border flex items-center gap-2">
-              <input
-                type="text"
-                placeholder={selectedConv.ai_enabled ? "AI is handling this chat. Type to reply and take over manually..." : "Type your message to customer..."}
+            <div className="p-3 bg-card border-t border-border flex items-end gap-2">
+              <textarea
+                rows={1}
+                placeholder={selectedConv.ai_enabled ? "AI is handling this chat. Type to reply and take over manually... (Shift+Enter for new line)" : "Type your message to customer... (Shift+Enter for new line)"}
                 value={replyText}
                 onChange={(e) => setReplyText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault()
                     handleSendReply()
                   }
                 }}
-                className="flex-1 px-4 py-2 bg-background border border-border rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
+                className="flex-1 px-4 py-2 bg-background border border-border rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none max-h-32 overflow-y-auto leading-5"
               />
               <button
                 onClick={() => handleSendReply()}

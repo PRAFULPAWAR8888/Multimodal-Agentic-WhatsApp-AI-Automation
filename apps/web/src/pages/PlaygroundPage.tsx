@@ -58,6 +58,7 @@ export default function PlaygroundPage() {
   
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const audioChunksRef = useRef<Blob[]>([])
   const recordingTimerRef = useRef<any>(null)
@@ -70,6 +71,14 @@ export default function PlaygroundPage() {
   useEffect(() => {
     scrollToBottom()
   }, [messages, loading])
+
+  // Auto-resize multiline message input while keeping Shift+Enter newlines clean
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`
+  }, [input])
 
   // Clean up any recording on unmount
   useEffect(() => {
@@ -575,7 +584,7 @@ export default function PlaygroundPage() {
             />
 
             {/* Input Area */}
-            <div className="bg-slate-100 p-2.5 flex items-center gap-2 border-t border-slate-200">
+            <div className="bg-slate-100 p-2.5 flex items-end gap-2 border-t border-slate-200">
               {isRecording ? (
                 /* Active Voice Recording UI */
                 <div className="flex-1 flex items-center justify-between bg-white py-1.5 px-3 rounded-full border border-red-200 shadow-xs">
@@ -626,12 +635,19 @@ export default function PlaygroundPage() {
 
                   {/* Message Input Form */}
                   <form onSubmit={handleSend} className="flex-1 flex">
-                    <input
-                      type="text"
+                    <textarea
+                      ref={textareaRef}
+                      rows={1}
                       value={input}
                       onChange={(e) => setInput(e.target.value)}
-                      placeholder={attachment ? "Add a caption (optional)..." : "Type a message..."}
-                      className="flex-1 py-2 px-4 rounded-full border border-slate-300 focus:outline-none focus:ring-1 focus:ring-whatsapp text-sm shadow-xs bg-white text-slate-800"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          sendMessage(input)
+                        }
+                      }}
+                      placeholder={attachment ? "Add a caption (optional)..." : "Type a message... (Shift+Enter for new line)"}
+                      className="flex-1 py-2 px-4 rounded-2xl border border-slate-300 focus:outline-none focus:ring-1 focus:ring-whatsapp text-sm shadow-xs bg-white text-slate-800 resize-none max-h-32 overflow-y-auto leading-5"
                       disabled={loading}
                     />
                   </form>
