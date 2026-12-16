@@ -9,8 +9,10 @@ from pydantic import BaseModel
 from whatsapp_agent.database.session import get_db_session
 from whatsapp_agent.database.models.workspaces import Workspace, BusinessProfile
 from whatsapp_agent.database.models.users import User
+from whatsapp_agent.observability.logging import get_logger
 from whatsapp_agent.security.dependencies import get_current_user
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 
 class BusinessProfileUpdate(BaseModel):
@@ -33,6 +35,10 @@ class PlaygroundChatRequest(BaseModel):
     file_name: Optional[str] = None
     file_type: Optional[str] = None
     file_data: Optional[str] = None
+    history: Optional[List[Dict[str, str]]] = None
+
+
+_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".jfif", ".tiff", ".tif")
 
 
 async def _process_playground_multimodal(
@@ -44,7 +50,7 @@ async def _process_playground_multimodal(
 ) -> Dict[str, Any]:
     """
     Process incoming playground media:
-    - Base64 image -> vision analysis via OpenAI / Qwen
+    - Base64 image -> vision analysis via configured VisionProvider + OCR fallback
     - Base64 PDF/doc -> document text extraction
     - Voice -> transcription
     """
@@ -52,39 +58,57 @@ async def _process_playground_multimodal(
     document_text = ""
     transcription = ""
     effective_modality = modality or "text"
+    lower_name = (file_name or "").lower()
+    is_image_upload = (
+        effective_modality == "image"
+        or bool(file_type and file_type.startswith("image/"))
+        or any(lower_name.endswith(ext) for ext in _IMAGE_EXTENSIONS)
+    )
 
-    if file_data and (effective_modality == "image" or (file_type and file_type.startswith("image/"))):
+    if file_data and is_image_upload:
         effective_modality = "image"
         try:
+            import asyncio
             import base64
-            from openai import AsyncOpenAI
-            from whatsapp_agent.config.settings import get_settings
+            from whatsapp_agent.documents.ocr import get_ocr_provider
+            from whatsapp_agent.vision import get_vision_provider
 
             b64 = file_data.split(",", 1)[1] if "," in file_data else file_data
             img_bytes = base64.b64decode(b64)
-            b64_str = base64.b64encode(img_bytes).decode("utf-8")
-            mime = file_type or "image/jpeg"
 
-            settings = get_settings()
-            prompt = raw_message.strip() if raw_message.strip() else "Please describe this image in detail, extract any visible text, and identify key objects, charts, or details."
-
-            client = AsyncOpenAI(api_key=settings.openai_api_key)
-            resp = await client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_str}"}}
-                        ]
-                    }
-                ],
-                max_tokens=600
+            caption_hint = f" User's caption/question: '{raw_message.strip()}'." if raw_message.strip() else ""
+            prompt = (
+                "Describe this image in detail and transcribe all visible text, brand/company names, "
+                "labels, numbers, UI elements, objects, or document fields." + caption_hint
             )
-            image_analysis = resp.choices[0].message.content or "Image analyzed successfully."
+
+            async def _run_vlm() -> str:
+                try:
+                    vlm = get_vision_provider()
+                    return str(await asyncio.wait_for(vlm.describe_image(img_bytes, prompt), timeout=45.0)).strip()
+                except Exception as vlm_exc:
+                    logger.error("playground_vision_failed", error=str(vlm_exc), file_name=file_name)
+                    return ""
+
+            async def _run_ocr() -> str:
+                try:
+                    ocr = get_ocr_provider()
+                    text = str(await asyncio.wait_for(ocr.extract_text(img_bytes), timeout=15.0)).strip()
+                    return text[:2000] if len(text) > 2000 else text
+                except Exception as ocr_exc:
+                    logger.warning("playground_ocr_failed", error=str(ocr_exc), file_name=file_name)
+                    return ""
+
+            vlm_desc, ocr_text = await asyncio.gather(_run_vlm(), _run_ocr())
+            parts = []
+            if vlm_desc:
+                parts.append(f"<IMAGE_DESCRIPTION>\n{vlm_desc}\n</IMAGE_DESCRIPTION>")
+            if ocr_text:
+                parts.append(f"<OCR_TEXT>\n{ocr_text}\n</OCR_TEXT>")
+            image_analysis = "\n\n".join(parts)
         except Exception as e:
-            image_analysis = f"Image attached ({file_name or 'image'}). Analysis note: {e}"
+            logger.error("playground_image_processing_error", error=str(e), file_name=file_name, exc_info=e)
+            image_analysis = ""
 
     elif file_data and (effective_modality == "document" or (file_type and any(k in file_type for k in ["pdf", "word", "document", "text"])) or (file_name and any(file_name.lower().endswith(ext) for ext in [".pdf", ".docx", ".doc", ".txt", ".md"]))):
         effective_modality = "document"
@@ -289,7 +313,14 @@ async def playground_chat(
         if not effective_raw_text:
             effective_raw_text = media_res["transcription"] or "Voice note received."
 
-    empty_history: list[dict[str, str]] = []
+    history: list[dict[str, str]] = []
+    if request.history:
+        for turn in request.history[-10:]:
+            role = turn.get("role", "")
+            content = (turn.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                history.append({"role": role, "content": content[:2000]})
+
     state = {
         "workspace_id": actual_ws_id,
         "message_id": str(uuid.uuid4()),
@@ -300,7 +331,7 @@ async def playground_chat(
         "image_analysis": media_res["image_analysis"],
         "document_text": media_res["document_text"],
         "input_modality": media_res["modality"],
-        "conversation_history": empty_history,
+        "conversation_history": history,
     }
     from typing import cast
     from whatsapp_agent.agents.state import AgentState

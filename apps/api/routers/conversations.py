@@ -136,7 +136,11 @@ async def list_messages(
             "id": msg.id,
             "direction": msg.direction.value,
             "message_type": msg.message_type.value,
-            "body": msg.body or msg.transcription,
+            "body": (
+                msg.body
+                or msg.transcription
+                or (f"[Image Analysis]\n{msg.image_analysis}" if msg.image_analysis else None)
+            ),
             "timestamp": msg.timestamp,
             "status": msg.status.value,
             "is_voice_note": msg.is_voice_note

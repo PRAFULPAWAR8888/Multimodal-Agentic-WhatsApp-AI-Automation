@@ -40,6 +40,7 @@ type Message = {
     intent?: string
     latency_ms?: number
     routed_agent?: string
+    image_analysis?: string
   }
 }
 
@@ -116,21 +117,33 @@ export default function PlaygroundPage() {
     }
   }, [])
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
+  const attachFile = (file: File) => {
+    const lowerName = file.name.toLowerCase()
+    const isImage =
+      file.type.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif|bmp|jfif|tiff?)$/.test(lowerName)
+    const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf')
 
-    const isImage = file.type.startsWith('image/')
-    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')
+    let resolvedType = file.type
+    if (!resolvedType && isImage) {
+      if (lowerName.endsWith('.png')) resolvedType = 'image/png'
+      else if (lowerName.endsWith('.webp')) resolvedType = 'image/webp'
+      else if (lowerName.endsWith('.gif')) resolvedType = 'image/gif'
+      else resolvedType = 'image/jpeg'
+    } else if (!resolvedType && isPdf) {
+      resolvedType = 'application/pdf'
+    } else if (!resolvedType) {
+      resolvedType = 'application/octet-stream'
+    }
 
     const reader = new FileReader()
     reader.onload = () => {
       const dataUrl = reader.result as string
       setAttachment({
         file,
-        name: file.name,
+        name: file.name || 'pasted-image.png',
         size: file.size,
-        type: file.type || (isPdf ? 'application/pdf' : 'application/octet-stream'),
+        type: resolvedType,
         previewUrl: isImage ? dataUrl : undefined,
         dataUrl,
         isImage,
@@ -138,7 +151,28 @@ export default function PlaygroundPage() {
       })
     }
     reader.readAsDataURL(file)
+  }
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    attachFile(file)
     e.target.value = ''
+  }
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items
+    if (!items) return
+    for (const item of Array.from(items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const pastedFile = item.getAsFile()
+        if (pastedFile) {
+          e.preventDefault()
+          attachFile(pastedFile)
+          break
+        }
+      }
+    }
   }
 
   const startRecording = async () => {
@@ -309,10 +343,18 @@ export default function PlaygroundPage() {
     setLoading(true)
 
     try {
+      const recentHistory = messages.slice(-8).map((m) => ({
+        role: m.sender === 'user' ? 'user' : 'assistant',
+        content: m.metadata?.image_analysis
+          ? `${m.text}\n[Image Analysis: ${m.metadata.image_analysis}]`
+          : m.text
+      }))
+
       const wsId = workspace?.id || 'default'
       const payload: any = {
         message: textToSend.trim(),
-        sender_id: 'playground_user'
+        sender_id: 'playground_user',
+        history: recentHistory
       }
 
       if (currentAttachment) {
@@ -322,7 +364,9 @@ export default function PlaygroundPage() {
         payload.file_data = currentAttachment.dataUrl
       }
 
-      const response = await apiClient.post(`/workspaces/${wsId}/playground/chat`, payload)
+      const response = await apiClient.post(`/workspaces/${wsId}/playground/chat`, payload, {
+        timeout: 120000
+      })
 
       const aiMessage: Message = {
         id: (Date.now() + 1).toString(),
@@ -332,7 +376,8 @@ export default function PlaygroundPage() {
         metadata: {
           intent: response.data.intent,
           latency_ms: response.data.latency_ms,
-          routed_agent: response.data.routed_agent
+          routed_agent: response.data.routed_agent,
+          image_analysis: response.data.image_analysis || undefined
         }
       }
       setMessages(prev => [...prev, aiMessage])
@@ -676,6 +721,7 @@ export default function PlaygroundPage() {
                       rows={1}
                       value={input}
                       onChange={(e) => setInput(e.target.value)}
+                      onPaste={handlePaste}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                           e.preventDefault()

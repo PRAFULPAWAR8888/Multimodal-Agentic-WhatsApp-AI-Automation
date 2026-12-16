@@ -1,5 +1,4 @@
 import enum
-import uuid
 from datetime import datetime
 from typing import Optional, List, TYPE_CHECKING
 from sqlalchemy import String, Boolean, DateTime

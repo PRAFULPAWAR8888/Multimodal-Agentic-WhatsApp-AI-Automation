@@ -8,7 +8,10 @@ images, extract visible text/logos, and answer user questions about attached pho
 from __future__ import annotations
 
 import base64
+import io
 import time
+
+from PIL import Image
 
 from whatsapp_agent.agents.llm_provider import get_openai_client
 from whatsapp_agent.config.settings import get_settings
@@ -23,7 +26,25 @@ def _detect_mime_type(image_bytes: bytes) -> str:
         return "image/png"
     if image_bytes.startswith(b"RIFF") and b"WEBP" in image_bytes[:16]:
         return "image/webp"
-    return "image/jpeg"
+    if image_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if image_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    return "application/octet-stream"
+
+
+def _normalize_image_for_vision(image_bytes: bytes) -> tuple[bytes, str]:
+    """Ensure image bytes use a Vision-API-compatible format (PNG, JPEG, WEBP, GIF)."""
+    mime_type = _detect_mime_type(image_bytes)
+    if mime_type in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+        return image_bytes, mime_type
+
+    # Convert BMP, TIFF, ICO, etc. to PNG so OpenAI Vision accepts them cleanly.
+    with Image.open(io.BytesIO(image_bytes)) as img:
+        converted = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+        buf = io.BytesIO()
+        converted.save(buf, format="PNG")
+        return buf.getvalue(), "image/png"
 
 
 class OpenAIVisionProvider:
@@ -47,8 +68,8 @@ class OpenAIVisionProvider:
 
         start = time.monotonic()
         try:
-            b64_image = base64.b64encode(image_bytes).decode("utf-8")
-            mime_type = _detect_mime_type(image_bytes)
+            normalized_bytes, mime_type = _normalize_image_for_vision(image_bytes)
+            b64_image = base64.b64encode(normalized_bytes).decode("utf-8")
 
             response = await self._client.chat.completions.create(
                 model=self._model,

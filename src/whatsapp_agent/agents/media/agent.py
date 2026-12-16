@@ -8,7 +8,6 @@ Automatically extracts candidate and lead profiles into the CRM.
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 

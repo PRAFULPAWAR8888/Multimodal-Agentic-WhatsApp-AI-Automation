@@ -196,11 +196,16 @@ async def supervisor_node(state: AgentState) -> AgentState:
         (profile.get("ai_custom_instructions") or "").strip()
         or (profile.get("ai_restrictions") or "").strip()
     )
-    if check_text in {"hi", "hello", "hey", "hola", "namaste", "halo"} and not has_custom_greeting_policy:
+    has_attachment_context = bool(
+        state.get("image_analysis")
+        or state.get("document_text")
+        or state.get("input_modality") in {"image", "document"}
+    )
+    if not has_attachment_context and check_text in {"hi", "hello", "hey", "hola", "namaste", "halo"} and not has_custom_greeting_policy:
         deterministic_intent = "greeting"
-    elif check_text in {"thanks", "thank you", "thx", "ty", "dhanyawad", "shukriya", "ok thankyou", "ok thank you", "thank you so much"}:
+    elif not has_attachment_context and check_text in {"thanks", "thank you", "thx", "ty", "dhanyawad", "shukriya", "ok thankyou", "ok thank you", "thank you so much"}:
         deterministic_intent = "thanks"
-    elif check_text in {"bye", "goodbye", "cya", "alvida"}:
+    elif not has_attachment_context and check_text in {"bye", "goodbye", "cya", "alvida"}:
         deterministic_intent = "bye"
         
     if deterministic_intent:
