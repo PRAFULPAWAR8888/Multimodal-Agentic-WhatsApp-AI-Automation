@@ -19,8 +19,8 @@ from whatsapp_agent.database.models.whatsapp import (
     MessageStatus,
     MessageType
 )
-from whatsapp_agent.security.dependencies import get_current_user
-from whatsapp_agent.database.models import User
+from whatsapp_agent.security.dependencies import get_default_workspace_member
+from whatsapp_agent.database.models import WorkspaceMember
 
 router = APIRouter(prefix="/conversations", tags=["Conversations"])
 
@@ -53,21 +53,26 @@ class ReplyRequest(BaseModel):
 @router.get("/stats")
 async def get_conversation_stats(
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user)
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member)
 ):
-    """Return dashboard analytics metrics."""
+    """Return dashboard analytics metrics scoped to the active workspace."""
     from sqlalchemy import func
     from whatsapp_agent.database.models import Lead, AgentRun
 
-    total_convs = (await db.execute(select(func.count(WhatsAppConversation.id)))).scalar_one() or 0
+    ws_id = workspace_member.workspace_id
+    total_convs = (
+        await db.execute(select(func.count(WhatsAppConversation.id)).where(WhatsAppConversation.workspace_id == ws_id))
+    ).scalar_one() or 0
     ai_resolved = (await db.execute(
         select(func.count(WhatsAppConversation.id))
-        .where(WhatsAppConversation.ai_message_count > 0)
+        .where(WhatsAppConversation.workspace_id == ws_id, WhatsAppConversation.ai_message_count > 0)
     )).scalar_one() or 0
-    total_leads = (await db.execute(select(func.count(Lead.id)))).scalar_one() or 0
+    total_leads = (
+        await db.execute(select(func.count(Lead.id)).where(Lead.workspace_id == ws_id))
+    ).scalar_one() or 0
     avg_latency = (await db.execute(
         select(func.avg(AgentRun.total_latency_ms))
-        .where(AgentRun.total_latency_ms.isnot(None))
+        .where(AgentRun.workspace_id == ws_id, AgentRun.total_latency_ms.isnot(None))
     )).scalar_one()
     resp_time_str = f"{(avg_latency / 1000):.1f}s" if avg_latency else "1.1s"
 
@@ -81,14 +86,13 @@ async def get_conversation_stats(
 @router.get("", response_model=List[ConversationResponse])
 async def list_conversations(
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user)
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member)
 ):
     """List all conversations for the current workspace."""
-    # Assuming user has a default workspace_id, for simplicity just fetching all for now
-    # In a real setup, filter by current_user.workspace_id
     stmt = (
         select(WhatsAppConversation, WhatsAppContact)
         .join(WhatsAppContact, WhatsAppConversation.contact_id == WhatsAppContact.id)
+        .where(WhatsAppConversation.workspace_id == workspace_member.workspace_id)
         .order_by(desc(WhatsAppConversation.last_message_at))
         .limit(50)
     )
@@ -112,12 +116,15 @@ async def list_conversations(
 async def list_messages(
     conversation_id: uuid.UUID,
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user)
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member)
 ):
     """List messages for a specific conversation."""
     stmt = (
         select(WhatsAppMessage)
-        .where(WhatsAppMessage.conversation_id == conversation_id)
+        .where(
+            WhatsAppMessage.conversation_id == conversation_id,
+            WhatsAppMessage.workspace_id == workspace_member.workspace_id,
+        )
         .order_by(WhatsAppMessage.timestamp)
     )
     result = await db.execute(stmt)
@@ -141,10 +148,13 @@ async def send_human_reply(
     conversation_id: uuid.UUID,
     request: ReplyRequest,
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user)
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member)
 ):
     """Send a manual human reply and mark conversation as active if needed."""
-    stmt = select(WhatsAppConversation).where(WhatsAppConversation.id == conversation_id)
+    stmt = select(WhatsAppConversation).where(
+        WhatsAppConversation.id == conversation_id,
+        WhatsAppConversation.workspace_id == workspace_member.workspace_id,
+    )
     result = await db.execute(stmt)
     conv = result.scalar_one_or_none()
     
@@ -200,10 +210,13 @@ async def toggle_ai(
     conversation_id: uuid.UUID,
     request: ToggleAIRequest,
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user)
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member)
 ):
     """Allow human agents to turn the AI back on/off for a specific chat."""
-    stmt = select(WhatsAppConversation).where(WhatsAppConversation.id == conversation_id)
+    stmt = select(WhatsAppConversation).where(
+        WhatsAppConversation.id == conversation_id,
+        WhatsAppConversation.workspace_id == workspace_member.workspace_id,
+    )
     result = await db.execute(stmt)
     conv = result.scalar_one_or_none()
     

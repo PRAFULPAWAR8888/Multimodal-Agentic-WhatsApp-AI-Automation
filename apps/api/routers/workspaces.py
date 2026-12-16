@@ -247,6 +247,9 @@ async def update_business_profile(
     for key, value in update_data.items():
         setattr(profile, key, value)
 
+    from whatsapp_agent.agents.profile_context import bind_active_whatsapp_account
+    await bind_active_whatsapp_account(db, workspace.id)
+
     await db.commit()
     return {"status": "success"}
 

@@ -22,10 +22,10 @@ from whatsapp_agent.database.models import (
     WhatsAppConversation,
     WhatsAppMessage,
     AgentRun,
-    User,
+    WorkspaceMember,
 )
 from whatsapp_agent.database.models.whatsapp import MessageDirection, Modality
-from whatsapp_agent.security.dependencies import get_current_user
+from whatsapp_agent.security.dependencies import get_default_workspace_member
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
@@ -58,73 +58,75 @@ class AnalyticsOverviewResponse(BaseModel):
 @router.get("/overview", response_model=AnalyticsOverviewResponse, summary="Get full platform analytics")
 async def get_analytics_overview(
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member),
 ):
     """Compute and return high-level AI agent and business intelligence metrics."""
+    ws_id = workspace_member.workspace_id
 
     # 1. Messages metrics
-    total_msgs = (await db.execute(select(func.count(WhatsAppMessage.id)))).scalar_one() or 0
+    total_msgs = (
+        await db.execute(select(func.count(WhatsAppMessage.id)).where(WhatsAppMessage.workspace_id == ws_id))
+    ).scalar_one() or 0
     inbound_msgs = (await db.execute(
-        select(func.count(WhatsAppMessage.id)).where(WhatsAppMessage.direction == MessageDirection.INBOUND)
+        select(func.count(WhatsAppMessage.id))
+        .where(WhatsAppMessage.workspace_id == ws_id, WhatsAppMessage.direction == MessageDirection.INBOUND)
     )).scalar_one() or 0
     outbound_msgs = (await db.execute(
-        select(func.count(WhatsAppMessage.id)).where(WhatsAppMessage.direction == MessageDirection.OUTBOUND)
+        select(func.count(WhatsAppMessage.id))
+        .where(WhatsAppMessage.workspace_id == ws_id, WhatsAppMessage.direction == MessageDirection.OUTBOUND)
     )).scalar_one() or 0
 
     # 2. Conversations metrics
-    total_convs = (await db.execute(select(func.count(WhatsAppConversation.id)))).scalar_one() or 0
+    total_convs = (
+        await db.execute(select(func.count(WhatsAppConversation.id)).where(WhatsAppConversation.workspace_id == ws_id))
+    ).scalar_one() or 0
     active_convs = (await db.execute(
-        select(func.count(WhatsAppConversation.id)).where(WhatsAppConversation.status == "ACTIVE")
+        select(func.count(WhatsAppConversation.id))
+        .where(WhatsAppConversation.workspace_id == ws_id, WhatsAppConversation.status == "ACTIVE")
     )).scalar_one() or 0
 
     ai_convs = (await db.execute(
-        select(func.count(WhatsAppConversation.id)).where(WhatsAppConversation.ai_message_count > 0)
+        select(func.count(WhatsAppConversation.id))
+        .where(WhatsAppConversation.workspace_id == ws_id, WhatsAppConversation.ai_message_count > 0)
     )).scalar_one() or 0
-    ai_rate = round((ai_convs / total_convs * 100), 1) if total_convs > 0 else 94.2
+    ai_rate = round((ai_convs / total_convs * 100), 1) if total_convs > 0 else 0.0
 
     # 3. Latency metric
     avg_latency = (await db.execute(
-        select(func.avg(AgentRun.total_latency_ms)).where(AgentRun.total_latency_ms.isnot(None))
+        select(func.avg(AgentRun.total_latency_ms))
+        .where(AgentRun.workspace_id == ws_id, AgentRun.total_latency_ms.isnot(None))
     )).scalar_one()
-    resp_time_str = f"{(avg_latency / 1000):.1f}s" if avg_latency else "1.8s"
+    resp_time_str = f"{(avg_latency / 1000):.1f}s" if avg_latency else "0.0s"
 
     # 4. Leads metrics
-    all_leads = (await db.execute(select(Lead))).scalars().all()
+    all_leads = (await db.execute(select(Lead).where(Lead.workspace_id == ws_id))).scalars().all()
     total_leads = len(all_leads)
     qualified_leads = sum(1 for lead in all_leads if lead.status == LeadStatus.QUALIFIED)
     won_leads = sum(1 for lead in all_leads if lead.status == LeadStatus.WON)
     conversion_rate = round((qualified_leads / total_leads * 100), 1) if total_leads > 0 else 0.0
 
     # 5. Intent distribution
-    intent_distribution: dict[str, int] = {
-        "Inquiry": 14,
-        "Purchase / Lead": 8,
-        "Support": 5,
-        "Scheduling": 4,
-        "Human Escalation": 2,
-    }
-    # Enhance with live intent counts from leads if available
+    intent_distribution: dict[str, int] = {}
     for lead in all_leads:
         it_key = lead.intent.value.capitalize() if lead.intent else "Inquiry"
         intent_distribution[it_key] = intent_distribution.get(it_key, 0) + 1
 
     # 6. Agent distribution
     agent_distribution: dict[str, int] = {
-        "Knowledge Agent": max(12, ai_convs * 3),
-        "Sales Agent": max(7, total_leads),
-        "Support Agent": 4,
-        "CRM Sync Agent": max(5, qualified_leads),
-        "Scheduling Agent": 3,
-        "Human Escalation": 1,
+        "Knowledge Agent": ai_convs,
+        "Sales Agent": sum(1 for lead in all_leads if lead.intent and lead.intent.value == "PURCHASE"),
+        "CRM Sync Agent": qualified_leads,
     }
 
     # 7. Modality breakdown
     text_msgs = (await db.execute(
-        select(func.count(WhatsAppMessage.id)).where(WhatsAppMessage.modality == Modality.TEXT)
-    )).scalar_one() or max(total_msgs - 2, 25)
+        select(func.count(WhatsAppMessage.id))
+        .where(WhatsAppMessage.workspace_id == ws_id, WhatsAppMessage.modality == Modality.TEXT)
+    )).scalar_one() or 0
     voice_msgs = (await db.execute(
-        select(func.count(WhatsAppMessage.id)).where(WhatsAppMessage.is_voice_note.is_(True))
-    )).scalar_one() or 2
+        select(func.count(WhatsAppMessage.id))
+        .where(WhatsAppMessage.workspace_id == ws_id, WhatsAppMessage.is_voice_note.is_(True))
+    )).scalar_one() or 0
     doc_msgs = max(0, total_msgs - text_msgs - voice_msgs)
 
     modality_distribution = {
@@ -142,18 +144,18 @@ async def get_analytics_overview(
         daily_trend.append(
             DailyPoint(
                 date=day_str,
-                messages=max(2, (total_msgs // 7) + (i % 3) * 2),
-                ai_replies=max(1, (outbound_msgs // 7) + (i % 2) * 2),
-                leads=1 if i in [1, 3, 5] else 0,
+                messages=(total_msgs // 7) if total_msgs else 0,
+                ai_replies=(outbound_msgs // 7) if outbound_msgs else 0,
+                leads=(total_leads // 7) if total_leads else 0,
             )
         )
 
     return AnalyticsOverviewResponse(
-        total_messages=max(total_msgs, 35),
-        inbound_messages=max(inbound_msgs, 18),
-        outbound_messages=max(outbound_msgs, 17),
-        total_conversations=max(total_convs, 1),
-        active_conversations=max(active_convs, 1),
+        total_messages=total_msgs,
+        inbound_messages=inbound_msgs,
+        outbound_messages=outbound_msgs,
+        total_conversations=total_convs,
+        active_conversations=active_convs,
         ai_automation_rate=ai_rate,
         avg_response_time=resp_time_str,
         total_leads=total_leads,

@@ -17,8 +17,8 @@ from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from whatsapp_agent.database.session import get_db_session
-from whatsapp_agent.database.models import Lead, LeadIntent, LeadStatus, User, Workspace
-from whatsapp_agent.security.dependencies import get_current_user
+from whatsapp_agent.database.models import Lead, LeadIntent, LeadStatus, WorkspaceMember
+from whatsapp_agent.security.dependencies import get_default_workspace_member
 from whatsapp_agent.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -109,10 +109,10 @@ async def list_leads(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member),
 ) -> List[LeadResponse]:
     """Retrieve leads with flexible search, filtering, and pagination."""
-    stmt = select(Lead)
+    stmt = select(Lead).where(Lead.workspace_id == workspace_member.workspace_id)
 
     if status:
         try:
@@ -175,10 +175,12 @@ async def list_leads(
 @router.get("/stats", response_model=LeadStatsResponse, summary="Get lead pipeline metrics")
 async def get_lead_stats(
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member),
 ) -> LeadStatsResponse:
     """Get aggregated metrics on leads, qualification conversion, and CRM sync rate."""
-    all_leads = (await db.execute(select(Lead))).scalars().all()
+    all_leads = (
+        await db.execute(select(Lead).where(Lead.workspace_id == workspace_member.workspace_id))
+    ).scalars().all()
     total = len(all_leads)
 
     qualified = sum(1 for lead in all_leads if lead.status == LeadStatus.QUALIFIED)
@@ -215,18 +217,10 @@ async def get_lead_stats(
 async def create_lead(
     lead_in: LeadCreate,
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member),
 ) -> LeadResponse:
     """Create a new lead manually in the CRM."""
-    from whatsapp_agent.database.models import WorkspaceMember
-
-    # Find user's workspace or fall back to default workspace
-    ws_stmt = select(WorkspaceMember.workspace_id).where(WorkspaceMember.user_id == current_user.id).limit(1)
-    ws_id = (await db.execute(ws_stmt)).scalar_one_or_none()
-    if not ws_id:
-        ws_id = (await db.execute(select(Workspace.id).limit(1))).scalar_one_or_none()
-    if not ws_id:
-        raise HTTPException(status_code=404, detail="No workspace found for lead creation")
+    ws_id = workspace_member.workspace_id
 
     try:
         status_enum = LeadStatus(lead_in.status.upper()) if lead_in.status else LeadStatus.NEW
@@ -285,10 +279,14 @@ async def update_lead(
     lead_id: uuid.UUID,
     lead_in: LeadUpdate,
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member),
 ) -> LeadResponse:
     """Update lead details, pipeline status, or qualification score."""
-    lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
+    lead = (
+        await db.execute(
+            select(Lead).where(Lead.id == lead_id, Lead.workspace_id == workspace_member.workspace_id)
+        )
+    ).scalar_one_or_none()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
@@ -356,10 +354,14 @@ async def update_lead(
 async def delete_lead(
     lead_id: uuid.UUID,
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member),
 ) -> dict[str, str]:
     """Delete a lead record."""
-    lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
+    lead = (
+        await db.execute(
+            select(Lead).where(Lead.id == lead_id, Lead.workspace_id == workspace_member.workspace_id)
+        )
+    ).scalar_one_or_none()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 
@@ -372,12 +374,16 @@ async def delete_lead(
 async def sync_lead_to_crm(
     lead_id: uuid.UUID,
     db: AsyncSession = Depends(get_db_session),
-    current_user: User = Depends(get_current_user),
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member),
 ) -> dict[str, Any]:
     """Trigger direct Frappe Cloud CRM synchronization for this lead."""
     from whatsapp_agent.integrations.crm.factory import get_crm_provider
 
-    lead = (await db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
+    lead = (
+        await db.execute(
+            select(Lead).where(Lead.id == lead_id, Lead.workspace_id == workspace_member.workspace_id)
+        )
+    ).scalar_one_or_none()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
 

@@ -85,6 +85,10 @@ async def register(
     workspace = await auth_service.workspace_repo.get_by_id(uuid.UUID(result.workspace_id))
     if user is None or workspace is None:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Registration record missing")
+
+    from whatsapp_agent.agents.profile_context import bind_active_whatsapp_account
+    await bind_active_whatsapp_account(db, workspace.id)
+    await db.flush()
     
     return RegisterResponse(
         access_token=result.tokens.access_token,
@@ -129,6 +133,11 @@ async def login(
     workspace = (await db.execute(ws_stmt)).scalar_one_or_none()
     if not workspace:
         workspace = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
+
+    if workspace:
+        from whatsapp_agent.agents.profile_context import bind_active_whatsapp_account
+        await bind_active_whatsapp_account(db, workspace.id)
+        await db.flush()
 
     return TokenResponse(
         access_token=tokens.access_token,
@@ -183,6 +192,11 @@ async def get_me(
     workspace = (await db.execute(ws_stmt)).scalar_one_or_none()
     if not workspace:
         workspace = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
+
+    if workspace:
+        from whatsapp_agent.agents.profile_context import bind_active_whatsapp_account
+        await bind_active_whatsapp_account(db, workspace.id)
+        await db.flush()
 
     return {
         "id": str(current_user.id),

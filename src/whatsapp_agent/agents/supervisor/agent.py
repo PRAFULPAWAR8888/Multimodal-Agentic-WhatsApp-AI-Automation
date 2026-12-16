@@ -191,7 +191,12 @@ async def supervisor_node(state: AgentState) -> AgentState:
     check_text = raw_str or text_lower
 
     deterministic_intent = None
-    if check_text in {"hi", "hello", "hey", "hola", "namaste", "halo"}:
+    profile = state.get("business_profile") or {}
+    has_custom_greeting_policy = bool(
+        (profile.get("ai_custom_instructions") or "").strip()
+        or (profile.get("ai_restrictions") or "").strip()
+    )
+    if check_text in {"hi", "hello", "hey", "hola", "namaste", "halo"} and not has_custom_greeting_policy:
         deterministic_intent = "greeting"
     elif check_text in {"thanks", "thank you", "thx", "ty", "dhanyawad", "shukriya", "ok thankyou", "ok thank you", "thank you so much"}:
         deterministic_intent = "thanks"

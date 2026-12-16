@@ -75,3 +75,25 @@ def test_identity_block_and_voice_prompt_use_dynamic_settings() -> None:
     assert "AGC Technology" in voice_prompt
     assert "Instead of legacy names always use AGC Technology." in voice_prompt
     assert "AGC Technology" in stt_hint
+
+
+async def test_supervisor_respects_custom_greeting_policy() -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from whatsapp_agent.agents.supervisor.agent import supervisor_node
+
+    state = _sample_state()
+    state["raw_text"] = "Hi"
+    state["effective_text"] = "Hi"
+
+    mock_llm = AsyncMock()
+    mock_llm.complete_json.return_value = (
+        {"intent": "inquiry", "confidence": 0.95, "escalate_to_human": False, "language": "English"},
+        MagicMock(prompt_tokens=10, completion_tokens=10),
+    )
+
+    with patch("whatsapp_agent.agents.supervisor.agent.get_llm_provider", return_value=mock_llm):
+        result = await supervisor_node(state)
+
+    mock_llm.complete_json.assert_awaited_once()
+    assert result.get("routed_to_agent") == "knowledge"
+

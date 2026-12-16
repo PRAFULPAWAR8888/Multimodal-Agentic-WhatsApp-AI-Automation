@@ -13,6 +13,7 @@ from typing import Any
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from whatsapp_agent.observability.logging import get_logger
 
@@ -181,3 +182,67 @@ async def load_active_business_profile(
         logger.debug("business_profile_db_unavailable_using_default", error=str(e))
 
     return profile or dict(DEFAULT_BUSINESS_PROFILE)
+
+
+async def bind_active_whatsapp_account(db: AsyncSession, workspace_id: uuid.UUID) -> None:
+    """
+    Bind the configured WhatsApp Cloud API phone_number_id account to the active
+    dashboard workspace so WhatsApp webhooks & calls immediately reflect settings
+    saved by the currently active admin.
+    """
+    from whatsapp_agent.config.settings import get_settings
+    from whatsapp_agent.database.models import WhatsAppAccount
+
+    try:
+        settings = get_settings()
+        target_phone_id = (settings.whatsapp_phone_number_id or "").strip()
+
+        account: WhatsAppAccount | None = None
+        if target_phone_id:
+            account = (
+                await db.execute(
+                    select(WhatsAppAccount)
+                    .where(WhatsAppAccount.phone_number_id == target_phone_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+
+        if not account:
+            account = (
+                await db.execute(
+                    select(WhatsAppAccount)
+                    .order_by(WhatsAppAccount.is_active.desc(), WhatsAppAccount.updated_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+
+        if not account or account.workspace_id == workspace_id:
+            return
+
+        existing_target = (
+            await db.execute(
+                select(WhatsAppAccount)
+                .where(
+                    WhatsAppAccount.workspace_id == workspace_id,
+                    WhatsAppAccount.phone_number == account.phone_number,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        if existing_target:
+            existing_target.phone_number_id = account.phone_number_id
+            existing_target.is_active = True
+            account.phone_number_id = None
+            account.is_active = False
+        else:
+            account.workspace_id = workspace_id
+            account.is_active = True
+
+        logger.info(
+            "bound_whatsapp_account_to_workspace",
+            workspace_id=str(workspace_id),
+            phone_number_id=target_phone_id or account.phone_number_id,
+        )
+    except Exception as exc:
+        logger.warning("bind_whatsapp_account_skipped", workspace_id=str(workspace_id), error=str(exc))

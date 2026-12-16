@@ -1,4 +1,5 @@
 import { Link, Outlet, useLocation } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { 
   LayoutDashboard, MessageCircle, Inbox, BookOpen, 
   Users, BarChart3, FlaskConical, Settings, LogOut 
@@ -8,7 +9,13 @@ import { cn } from '@/lib/utils'
 
 export function AppLayout() {
   const location = useLocation()
+  const queryClient = useQueryClient()
   const { user, workspace, clearAuth } = useAuthStore()
+
+  const handleLogout = () => {
+    queryClient.clear()
+    clearAuth()
+  }
 
   const navItems = [
     { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
@@ -63,7 +70,7 @@ export function AppLayout() {
             </div>
           </div>
           <button 
-            onClick={clearAuth}
+            onClick={handleLogout}
             className="flex items-center gap-2 text-sm text-destructive hover:text-destructive/80 transition-colors w-full px-2"
           >
             <LogOut className="h-4 w-4" />
