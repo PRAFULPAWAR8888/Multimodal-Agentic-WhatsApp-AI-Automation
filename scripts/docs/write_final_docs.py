@@ -4,7 +4,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.style import WD_STYLE_TYPE
 
 def write_final_docs():
-    filepath = 'Letter-Head.docx'
+    filepath = 'docs/assets/Letter-Head.docx'
     doc = Document(filepath)
     styles = doc.styles
     

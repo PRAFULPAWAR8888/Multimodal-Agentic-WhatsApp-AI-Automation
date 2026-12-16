@@ -1,4 +1,5 @@
 @echo off
+cd /d "%~dp0..\.."
 title WhatsApp AI Platform - GUI Launcher
 echo ========================================================
 echo   Starting WhatsApp AI Automation Platform GUI

@@ -5,9 +5,9 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 import re
 
 def main():
-    pdf_path = "Agentic_WhatsApp_Platform_Technical_Overview_v4.pdf"
-    docx_path = "Letter-Head.docx"
-    output_path = "Letter-Head_Updated.docx"
+    pdf_path = "docs/assets/Agentic_WhatsApp_Platform_Technical_Overview_v4.pdf"
+    docx_path = "docs/assets/Letter-Head.docx"
+    output_path = "docs/assets/Letter-Head_Updated.docx"
 
     print("Extracting and formatting PDF content...")
     try:

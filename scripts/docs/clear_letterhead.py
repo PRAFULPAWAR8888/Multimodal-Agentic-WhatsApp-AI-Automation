@@ -6,7 +6,7 @@ def delete_paragraph(paragraph):
     paragraph._p = paragraph._element = None
 
 def clear_doc():
-    filepath = 'Letter-Head.docx'
+    filepath = 'docs/assets/Letter-Head.docx'
     doc = Document(filepath)
     
     # Keep the first 3 paragraphs (which contains the original letterhead contact/title info)

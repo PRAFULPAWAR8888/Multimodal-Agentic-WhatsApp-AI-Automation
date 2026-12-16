@@ -40,7 +40,7 @@ def scan_project(root_dir):
     return stats, directories
 
 def append_scan_results():
-    filepath = 'Letter-Head.docx'
+    filepath = 'docs/assets/Letter-Head.docx'
     doc = Document(filepath)
     
     # Styles

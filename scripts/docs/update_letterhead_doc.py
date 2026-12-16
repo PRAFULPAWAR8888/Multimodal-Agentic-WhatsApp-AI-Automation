@@ -4,7 +4,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.style import WD_STYLE_TYPE
 
 def update_letterhead():
-    filepath = 'Letter-Head.docx'
+    filepath = 'docs/assets/Letter-Head.docx'
     
     # Open the existing document to preserve headers, footers, and images
     doc = Document(filepath)

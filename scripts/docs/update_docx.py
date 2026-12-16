@@ -4,8 +4,8 @@ from docx.shared import Pt
 import sys
 
 def main():
-    pdf_path = "Agentic_WhatsApp_Platform_Technical_Overview_v4.pdf"
-    docx_path = "Letter-Head.docx"
+    pdf_path = "docs/assets/Agentic_WhatsApp_Platform_Technical_Overview_v4.pdf"
+    docx_path = "docs/assets/Letter-Head.docx"
 
     print("Extracting from PDF...")
     try:
@@ -69,7 +69,7 @@ def main():
                     p._element.getparent().remove(p._element)
     
     print("Saving updated DOCX...")
-    document.save("Letter-Head_Updated.docx")
+    document.save("docs/assets/Letter-Head_Updated.docx")
     print("Update complete!")
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ def delete_paragraph(paragraph):
     paragraph._p = paragraph._element = None
 
 def generate_full_docs():
-    filepath = 'Letter-Head.docx'
+    filepath = 'docs/assets/Letter-Head.docx'
     doc = Document(filepath)
     
     # 1. Clean previous generations and keep ONLY the original letterhead header (first 3 paragraphs)
