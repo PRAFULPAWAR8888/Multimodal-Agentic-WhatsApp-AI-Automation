@@ -50,6 +50,8 @@ export default function PlaygroundPage() {
   const [loading, setLoading] = useState(false)
   const [attachment, setAttachment] = useState<Attachment | null>(null)
   const [activeTab, setActiveTab] = useState<'chat' | 'call'>('chat')
+  const [personaName, setPersonaName] = useState('AI Assistant')
+  const [businessName, setBusinessName] = useState(workspace?.name || 'Our Business')
   
   // Voice recording states
   const [isRecording, setIsRecording] = useState(false)
@@ -71,6 +73,26 @@ export default function PlaygroundPage() {
   useEffect(() => {
     scrollToBottom()
   }, [messages, loading])
+
+  useEffect(() => {
+    let active = true
+    const loadProfile = async () => {
+      try {
+        const wsId = workspace?.id || 'default'
+        const res = await apiClient.get(`/workspaces/${wsId}`)
+        const bp = res.data?.business_profile
+        if (!active || !bp) return
+        if (bp.ai_persona_name) setPersonaName(bp.ai_persona_name)
+        if (bp.business_name) setBusinessName(bp.business_name)
+      } catch (err) {
+        console.error('Failed to load workspace profile for playground', err)
+      }
+    }
+    loadProfile()
+    return () => {
+      active = false
+    }
+  }, [workspace])
 
   // Auto-resize multiline message input while keeping Shift+Enter newlines clean
   useEffect(() => {
@@ -395,16 +417,27 @@ export default function PlaygroundPage() {
                 <Bot className="h-6 w-6" />
               </div>
               <div>
-                <h2 className="font-bold text-sm leading-tight">AI Assistant</h2>
+                <h2 className="font-bold text-sm leading-tight">{personaName}</h2>
                 <p className="text-[11px] text-white/80 flex items-center gap-1">
                   <span className="h-2 w-2 bg-green-300 rounded-full inline-block"></span>
-                  Online • Multimodal AI
+                  {businessName} • Multimodal AI
                 </p>
               </div>
             </div>
 
-            {/* Mode Switcher Buttons */}
-            <div className="flex items-center bg-black/20 p-1 rounded-xl gap-1">
+            {/* Mode Switcher & Clear Chat Buttons */}
+            <div className="flex items-center gap-1.5">
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setMessages([])}
+                  className="p-1.5 rounded-lg bg-black/20 hover:bg-black/30 text-white/85 hover:text-white transition-colors"
+                  title="Clear chat messages"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <div className="flex items-center bg-black/20 p-1 rounded-xl gap-1">
               <button
                 type="button"
                 className="px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 bg-white text-whatsapp shadow-xs"
@@ -421,6 +454,7 @@ export default function PlaygroundPage() {
                 <Phone className="h-3.5 w-3.5" />
                 <span>Voice Call</span>
               </button>
+              </div>
             </div>
           </div>
         )}
@@ -428,6 +462,8 @@ export default function PlaygroundPage() {
         {activeTab === 'call' ? (
           <div className="flex-1 flex flex-col overflow-hidden bg-[#0b141a]">
             <VoiceCallSimulator
+              personaName={personaName}
+              businessName={businessName}
               onCallTranscript={(role, text) => {
                 const callMessage: Message = {
                   id: Date.now().toString() + Math.random().toString().slice(2, 6),
@@ -437,7 +473,7 @@ export default function PlaygroundPage() {
                   modality: 'voice',
                   metadata: {
                     intent: 'telephony_voice_call',
-                    routed_agent: 'anand_kumar_voice_agent'
+                    routed_agent: `${personaName.toLowerCase().replace(/\s+/g, '_')}_voice_agent`
                   }
                 }
                 setMessages(prev => [...prev, callMessage])
@@ -695,7 +731,7 @@ export default function PlaygroundPage() {
             </span>
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
-            Test natural back-and-forth telephone conversations with Anand Kumar using 8kHz &mu;-Law audio streaming, Whisper STT, GPT-4o-mini, and Piper/OpenAI voice.
+            Test natural back-and-forth telephone conversations with {personaName} ({businessName}) using 8kHz &mu;-Law audio streaming, Whisper STT, GPT-4o-mini, and Piper/OpenAI voice.
           </p>
           <div className="flex gap-2 pt-1">
             <button

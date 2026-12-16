@@ -446,12 +446,20 @@ async def synthesize_caller_mulaw(data: dict = Body(...)):
 @router.get("/voice-call-test", response_class=HTMLResponse)
 async def voice_call_tester_page():
     """Interactive Web Phone Simulator with Push-to-Talk, Echo Cancellation, and Live VU Meter."""
+    import html
+    from whatsapp_agent.agents.profile_context import load_active_business_profile
+
+    profile = await load_active_business_profile()
+    persona_name = str(profile.get("ai_persona_name") or "AI Assistant").strip()
+    short_name = persona_name.split()[0] if persona_name else "Assistant"
+    business_name = str(profile.get("business_name") or "Our Business").strip()
+
     html_content = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Associative AI Voice Call Tester — Anand Kumar</title>
+  <title>__BUSINESS_NAME__ AI Voice Call Tester — __PERSONA_NAME__</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
@@ -827,8 +835,8 @@ async def voice_call_tester_page():
       <div class="avatar">👨‍💼</div>
     </div>
 
-    <div class="agent-name">Anand Kumar</div>
-    <div class="agent-role">Associative Technologies</div>
+    <div class="agent-name">__PERSONA_NAME__</div>
+    <div class="agent-role">__BUSINESS_NAME__</div>
 
     <div class="call-status">
       <span id="statusDot" class="status-dot"></span>
@@ -858,7 +866,7 @@ async def voice_call_tester_page():
 
     <!-- Main Call & Microphone Action Bar -->
     <div class="actions-row">
-      <button id="btnStart" class="call-action-btn btn-start" title="Call Anand Kumar">📞</button>
+      <button id="btnStart" class="call-action-btn btn-start" title="Call __PERSONA_NAME__">📞</button>
       <button id="btnEnd" class="call-action-btn btn-end" title="End Call">🔴</button>
 
       <button id="btnPtt" class="ptt-btn" style="display:none;">
@@ -870,23 +878,23 @@ async def voice_call_tester_page():
       </button>
 
       <button id="btnInterrupt" class="aux-btn btn-interrupt" onclick="sendManualInterrupt()">
-        ✋ Stop Anand
+        ✋ Stop __SHORT_NAME__
       </button>
     </div>
 
     <!-- Transcripts -->
     <div id="transcriptBox" class="transcript-box">
-      <div class="msg-ai"><strong>Anand:</strong> Ready. Click 📞 Call to start your live phone conversation.</div>
+      <div class="msg-ai"><strong>__SHORT_NAME__:</strong> Ready. Click 📞 Call to start your live phone conversation.</div>
     </div>
 
     <!-- Presets & Custom Simulation -->
     <div class="presets-container">
       <div class="presets-title">Simulate Caller Speech:</div>
-      <button class="preset-btn" onclick="simulateSpeech('Hello Anand, what services does Associative offer?')">
-        💼 "What services does Associative offer?"
+      <button class="preset-btn" onclick="simulateSpeech('Hello, what services or products does __BUSINESS_NAME__ offer?')">
+        💼 "What does __BUSINESS_NAME__ offer?"
       </button>
-      <button class="preset-btn" onclick="simulateSpeech('Hi Anand, I am a Python and React developer looking for a job at Associative.')">
-        🧑‍💻 "I am a developer looking for a job at Associative."
+      <button class="preset-btn" onclick="simulateSpeech('Hi, I am looking for career opportunities at __BUSINESS_NAME__.')">
+        🧑‍💻 "Looking for career opportunities."
       </button>
       <button class="preset-btn" onclick="simulateSpeech('Can you help me schedule a project discovery consultation?')">
         📅 "Can I schedule a project discovery consultation?"
@@ -948,7 +956,7 @@ async def voice_call_tester_page():
         if (isConnected) {
           btnPtt.style.display = 'none';
           btnMute.style.display = 'flex';
-          statusText.innerText = isAiSpeaking ? "Anand is speaking..." : "Connected • Listening to you...";
+          statusText.innerText = isAiSpeaking ? "__JS_SHORT_NAME__ is speaking..." : "Connected • Listening to you...";
         }
       }
     }
@@ -1010,7 +1018,7 @@ async def voice_call_tester_page():
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === 'suspended') await audioCtx.resume();
 
-      statusText.innerText = "Dialing Anand Kumar...";
+      statusText.innerText = "Dialing __JS_PERSONA_NAME__...";
       streamSid = "web-call-" + Date.now();
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${wsProtocol}//${window.location.host}/ws/twilio/stream`;
@@ -1060,7 +1068,7 @@ async def voice_call_tester_page():
           if (msg.event === "media" && msg.media && msg.media.payload) {
             playIncomingMulaw(msg.media.payload);
           } else if (msg.event === "transcript") {
-            addTranscript(msg.role === 'user' ? 'Caller' : 'Anand', msg.text);
+            addTranscript(msg.role === 'user' ? 'Caller' : __JS_SHORT_LITERAL__, msg.text);
           } else if (msg.event === "ai_finished" || msg.event === "clear") {
             nextPlayTime = audioCtx.currentTime;
             avatarPulse.className = 'avatar-pulse';
@@ -1161,7 +1169,7 @@ async def voice_call_tester_page():
 
     function playIncomingMulaw(b64) {
       avatarPulse.className = 'avatar-pulse speaking';
-      statusText.innerText = "Anand is speaking...";
+      statusText.innerText = "__JS_SHORT_NAME__ is speaking...";
       isAiSpeaking = true;
       btnInterrupt.style.display = 'inline-flex';
 
@@ -1223,7 +1231,7 @@ async def voice_call_tester_page():
       isPttActive = true;
       btnPtt.classList.add('active');
       btnPtt.innerText = '🔴 LISTENING... RELEASE TO SEND';
-      statusText.innerText = "Streaming your voice to Anand...";
+      statusText.innerText = "Streaming your voice to __JS_SHORT_NAME__...";
     }
 
     function stopPtt() {
@@ -1231,7 +1239,7 @@ async def voice_call_tester_page():
       isPttActive = false;
       btnPtt.classList.remove('active');
       btnPtt.innerText = '🎙️ HOLD TO SPEAK';
-      statusText.innerText = "Anand is thinking...";
+      statusText.innerText = "__JS_SHORT_NAME__ is thinking...";
       vuLevel.style.width = '0%';
       vuValueLabel.innerText = '0%';
 
@@ -1273,7 +1281,7 @@ async def voice_call_tester_page():
         await new Promise(r => setTimeout(r, 600));
       }
       addTranscript('Caller', text);
-      statusText.innerText = "Transmitting voice to Anand...";
+      statusText.innerText = "Transmitting voice to __JS_SHORT_NAME__...";
       avatarPulse.className = 'avatar-pulse';
 
       try {
@@ -1307,7 +1315,7 @@ async def voice_call_tester_page():
           }));
           await new Promise(r => setTimeout(r, 10));
         }
-        statusText.innerText = "Anand Kumar is thinking...";
+        statusText.innerText = "__JS_PERSONA_NAME__ is thinking...";
       } catch (err) {
         console.error(err);
         statusText.innerText = "Speech generation failed";
@@ -1356,5 +1364,14 @@ async def voice_call_tester_page():
 </body>
 </html>
 """
+    html_content = (
+        html_content
+        .replace("__PERSONA_NAME__", html.escape(persona_name))
+        .replace("__SHORT_NAME__", html.escape(short_name))
+        .replace("__BUSINESS_NAME__", html.escape(business_name))
+        .replace("__JS_PERSONA_NAME__", json.dumps(persona_name)[1:-1])
+        .replace("__JS_SHORT_NAME__", json.dumps(short_name)[1:-1])
+        .replace("__JS_SHORT_LITERAL__", json.dumps(short_name))
+    )
     return HTMLResponse(content=html_content)
 

@@ -3,7 +3,7 @@ Conversations API Router for the Frontend Dashboard.
 """
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, delete, update
 import uuid
 from typing import List, Optional
 from pydantic import BaseModel, ConfigDict
@@ -230,3 +230,32 @@ async def toggle_ai(
         
     await db.commit()
     return {"status": "success", "ai_enabled": conv.ai_enabled}
+
+
+@router.delete("/{conversation_id}")
+async def delete_conversation(
+    conversation_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db_session),
+    workspace_member: WorkspaceMember = Depends(get_default_workspace_member),
+):
+    """Delete a conversation and its messages within the active workspace."""
+    from whatsapp_agent.database.models import AgentRun, Lead
+
+    stmt = select(WhatsAppConversation).where(
+        WhatsAppConversation.id == conversation_id,
+        WhatsAppConversation.workspace_id == workspace_member.workspace_id,
+    )
+    conv = (await db.execute(stmt)).scalar_one_or_none()
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    await db.execute(
+        update(Lead)
+        .where(Lead.conversation_id == conversation_id)
+        .values(conversation_id=None)
+    )
+    await db.execute(delete(AgentRun).where(AgentRun.conversation_id == conversation_id))
+    await db.execute(delete(WhatsAppMessage).where(WhatsAppMessage.conversation_id == conversation_id))
+    await db.execute(delete(WhatsAppConversation).where(WhatsAppConversation.id == conversation_id))
+    await db.flush()
+    return {"status": "deleted", "id": str(conversation_id)}

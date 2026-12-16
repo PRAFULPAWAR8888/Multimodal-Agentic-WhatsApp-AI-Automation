@@ -3,20 +3,33 @@ import {
   Phone, PhoneOff, Mic, MicOff, Square, 
   Sparkles, Send, Volume2 
 } from 'lucide-react'
+import { useAuthStore } from '../stores/authStore'
+import { apiClient } from '../services/api'
 
 interface VoiceCallSimulatorProps {
+  personaName?: string
+  businessName?: string
   onCallTranscript?: (role: 'user' | 'ai', text: string) => void
   onCallEnded?: () => void
 }
 
 type CallTranscriptItem = {
   id: string
-  speaker: 'Caller' | 'Anand'
+  speaker: string
   text: string
   time: string
 }
 
-export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimulatorProps) {
+export default function VoiceCallSimulator({
+  personaName: propPersonaName,
+  businessName: propBusinessName,
+  onCallTranscript,
+}: VoiceCallSimulatorProps) {
+  const { workspace } = useAuthStore()
+  const [personaName, setPersonaName] = useState(propPersonaName || 'AI Assistant')
+  const [businessName, setBusinessName] = useState(propBusinessName || workspace?.name || 'Our Business')
+  const shortName = personaName.trim().split(/\s+/)[0] || personaName
+
   const [isConnected, setIsConnected] = useState(false)
   const [isAiSpeaking, setIsAiSpeaking] = useState(false)
   const [isMuted, setIsMuted] = useState(false)
@@ -28,8 +41,8 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
   const [transcripts, setTranscripts] = useState<CallTranscriptItem[]>([
     {
       id: 'welcome',
-      speaker: 'Anand',
-      text: 'Hello! I am Anand Kumar representing Associative. Click Call to speak with me live.',
+      speaker: propPersonaName ? (propPersonaName.trim().split(/\s+/)[0] || propPersonaName) : 'AI Assistant',
+      text: `Hello! I am ${propPersonaName || 'AI Assistant'} representing ${propBusinessName || workspace?.name || 'Our Business'}. Click Call to speak with me live.`,
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ])
@@ -52,6 +65,46 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
   const isAiSpeakingRef = useRef(false)
   const currentModeRef = useRef<'ptt' | 'hands-free'>('ptt')
   const isPttActiveRef = useRef(false)
+
+  useEffect(() => {
+    if (propPersonaName) setPersonaName(propPersonaName)
+    if (propBusinessName) setBusinessName(propBusinessName)
+  }, [propPersonaName, propBusinessName])
+
+  useEffect(() => {
+    if (propPersonaName && propBusinessName) return
+    let active = true
+    const loadProfile = async () => {
+      try {
+        const wsId = workspace?.id || 'default'
+        const res = await apiClient.get(`/workspaces/${wsId}`)
+        const bp = res.data?.business_profile
+        if (!active || !bp) return
+        if (!propPersonaName && bp.ai_persona_name) setPersonaName(bp.ai_persona_name)
+        if (!propBusinessName && bp.business_name) setBusinessName(bp.business_name)
+      } catch (err) {
+        console.error('Failed to load caller profile', err)
+      }
+    }
+    loadProfile()
+    return () => {
+      active = false
+    }
+  }, [workspace, propPersonaName, propBusinessName])
+
+  useEffect(() => {
+    setTranscripts(prev =>
+      prev.map(item =>
+        item.id === 'welcome'
+          ? {
+              ...item,
+              speaker: shortName,
+              text: `Hello! I am ${personaName} representing ${businessName}. Click Call to speak with me live.`,
+            }
+          : item
+      )
+    )
+  }, [personaName, businessName, shortName])
 
   useEffect(() => {
     isConnectedRef.current = isConnected
@@ -147,7 +200,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
     return ~(sign | (exponent << 4) | mantissa) & 0xff
   }
 
-  const addTranscript = (speaker: 'Caller' | 'Anand', text: string) => {
+  const addTranscript = (speaker: string, text: string) => {
     const newItem: CallTranscriptItem = {
       id: Date.now().toString() + Math.random().toString().slice(2, 6),
       speaker,
@@ -170,7 +223,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
         await audioCtxRef.current.resume()
       }
 
-      setStatusText('Dialing Anand Kumar...')
+      setStatusText(`Dialing ${personaName}...`)
       const sid = 'web-call-' + Date.now()
       streamSidRef.current = sid
 
@@ -209,7 +262,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
           if (msg.event === 'media' && msg.media?.payload) {
             playIncomingMulaw(msg.media.payload)
           } else if (msg.event === 'transcript') {
-            addTranscript(msg.role === 'user' ? 'Caller' : 'Anand', msg.text)
+            addTranscript(msg.role === 'user' ? 'Caller' : shortName, msg.text)
           } else if (msg.event === 'ai_finished' || msg.event === 'clear') {
             if (audioCtxRef.current) {
               nextPlayTimeRef.current = audioCtxRef.current.currentTime
@@ -321,7 +374,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
     if (!audioCtx) return
 
     setIsAiSpeaking(true)
-    setStatusText('Anand is speaking...')
+    setStatusText(`${shortName} is speaking...`)
 
     const binary = atob(b64)
     const bytes = new Uint8Array(binary.length)
@@ -366,13 +419,13 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
   const triggerPttStart = () => {
     if (!isConnectedRef.current || isPttActiveRef.current) return
     setIsPttActive(true)
-    setStatusText('Streaming your voice to Anand...')
+    setStatusText(`Streaming your voice to ${shortName}...`)
   }
 
   const triggerPttStop = () => {
     if (!isPttActiveRef.current) return
     setIsPttActive(false)
-    setStatusText('Anand is thinking...')
+    setStatusText(`${shortName} is thinking...`)
     setVuPercent(0)
 
     // Flush trailing silence to trigger server VAD turn-completion immediately
@@ -413,7 +466,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
     }
 
     addTranscript('Caller', text)
-    setStatusText('Transmitting caller audio to Anand...')
+    setStatusText(`Transmitting caller audio to ${shortName}...`)
 
     try {
       const resp = await fetch('/api/voice/synthesize-mulaw', {
@@ -446,7 +499,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
         }))
         await new Promise(r => setTimeout(r, 10))
       }
-      setStatusText('Anand is thinking...')
+      setStatusText(`${shortName} is thinking...`)
     } catch (err) {
       console.error(err)
       setStatusText('Speech generation error')
@@ -522,8 +575,8 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
           </div>
         </div>
 
-        <h3 className="font-extrabold text-base tracking-tight text-white">Anand Kumar</h3>
-        <p className="text-xs text-slate-400 font-medium">Associative Technologies</p>
+        <h3 className="font-extrabold text-base tracking-tight text-white">{personaName}</h3>
+        <p className="text-xs text-slate-400 font-medium">{businessName}</p>
 
         {/* Live Call Status Pill */}
         <div className="mt-1.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700/60 text-xs font-semibold shadow-xs">
@@ -589,7 +642,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
             className="flex-1 py-2.5 bg-gradient-to-r from-emerald-500 to-green-600 hover:from-emerald-600 hover:to-green-700 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-md transition-all active:scale-98"
           >
             <Phone className="h-4 w-4" />
-            <span>Call Anand Kumar</span>
+            <span>Call {personaName}</span>
           </button>
         ) : (
           <>
@@ -638,7 +691,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
                 type="button"
                 onClick={sendManualInterrupt}
                 className="py-2.5 px-3 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all shrink-0"
-                title="Stop Anand Speaking"
+                title={`Stop ${shortName} Speaking`}
               >
                 <Square className="h-3.5 w-3.5 fill-amber-300" />
                 <span>Stop</span>
@@ -681,7 +734,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
           <button
             type="button"
             disabled={isSimulatingSpeech}
-            onClick={() => simulateSpeech('Hello Anand, what services does Associative offer?')}
+            onClick={() => simulateSpeech(`Hello ${shortName}, what services does ${businessName} offer?`)}
             className="p-1.5 text-left bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700/60 rounded-lg text-[11px] text-slate-300 hover:text-white transition-colors truncate"
           >
             💼 Services inquiry
@@ -689,7 +742,7 @@ export default function VoiceCallSimulator({ onCallTranscript }: VoiceCallSimula
           <button
             type="button"
             disabled={isSimulatingSpeech}
-            onClick={() => simulateSpeech('Hi Anand, I am a developer looking for a job at Associative.')}
+            onClick={() => simulateSpeech(`Hi ${shortName}, I am looking for career opportunities at ${businessName}.`)}
             className="p-1.5 text-left bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700/60 rounded-lg text-[11px] text-slate-300 hover:text-white transition-colors truncate"
           >
             🧑‍💻 Job inquiry

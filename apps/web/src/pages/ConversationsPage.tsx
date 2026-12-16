@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
-import { MessageSquare, Search, Bot, Send } from 'lucide-react'
-import { getConversations, type Conversation } from '../services/conversations'
+import { MessageSquare, Search, Bot, Send, Trash2 } from 'lucide-react'
+import { getConversations, deleteConversation, type Conversation } from '../services/conversations'
 import { apiClient } from '../services/api'
 
 export default function ConversationsPage() {
@@ -81,6 +81,21 @@ export default function ConversationsPage() {
       fetchConversations() // update list too
     } catch (error) {
       console.error('Failed to toggle AI', error)
+    }
+  }
+
+  const handleDeleteConversation = async (convId: string) => {
+    if (!confirm('Delete this chat and all its messages?')) return
+    try {
+      await deleteConversation(convId)
+      const remaining = conversations.filter(c => c.id !== convId)
+      setConversations(remaining)
+      if (selectedConv?.id === convId) {
+        setSelectedConv(remaining[0] || null)
+        setMessages([])
+      }
+    } catch (error) {
+      console.error('Failed to delete conversation', error)
     }
   }
 
@@ -168,6 +183,13 @@ export default function ConversationsPage() {
                 >
                   <Bot className="h-4 w-4" />
                   {selectedConv.ai_enabled ? 'AI Active' : 'AI Paused'}
+                </button>
+                <button
+                  onClick={() => handleDeleteConversation(selectedConv.id)}
+                  className="p-1.5 rounded-lg text-destructive hover:bg-destructive/10 transition-colors"
+                  title="Delete chat"
+                >
+                  <Trash2 className="h-4 w-4" />
                 </button>
               </div>
             </div>

@@ -15,3 +15,7 @@ export const getConversations = async (): Promise<Conversation[]> => {
   const { data } = await apiClient.get('/conversations')
   return data
 }
+
+export const deleteConversation = async (conversationId: string): Promise<void> => {
+  await apiClient.delete(`/conversations/${conversationId}`)
+}
