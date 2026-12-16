@@ -330,3 +330,29 @@ async def test_whatsapp_call_manager_terminates_meta_call_after_audio_drain() ->
     }
     assert call_id not in mgr.active_calls
     mock_pc.close.assert_awaited_once()
+
+
+def test_telephony_bandpass_rejects_low_rumble_and_preserves_speech() -> None:
+    """110Hz-3600Hz telephony filter attenuates 50Hz fan hum while preserving 800Hz speech."""
+    import numpy as np
+    from scipy import signal
+    from apps.api.routers.twilio import (
+        _TELEPHONY_8K_BANDPASS_SOS,
+        _denoise_telephony_frame,
+        _normalize_clean_pcm_for_stt,
+    )
+
+    t = np.arange(0, 1600, dtype=np.float32) / 8000.0  # 200ms @ 8kHz
+    hum_50hz = (4000.0 * np.sin(2 * np.pi * 50.0 * t)).astype(np.int16).tobytes()
+    voice_800hz = (4000.0 * np.sin(2 * np.pi * 800.0 * t)).astype(np.int16).tobytes()
+
+    zi = signal.sosfilt_zi(_TELEPHONY_8K_BANDPASS_SOS) * 0.0
+    _, _, hum_rms = _denoise_telephony_frame(hum_50hz, zi)
+    clean_voice_bytes, _, voice_rms = _denoise_telephony_frame(voice_800hz, zi)
+
+    assert hum_rms < voice_rms * 0.25
+    assert voice_rms > 2000.0
+
+    norm_bytes = _normalize_clean_pcm_for_stt(clean_voice_bytes)
+    norm_peak = float(np.max(np.abs(np.frombuffer(norm_bytes, dtype=np.int16))))
+    assert norm_peak >= 12000.0

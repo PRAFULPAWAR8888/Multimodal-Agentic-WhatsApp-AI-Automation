@@ -238,6 +238,7 @@ export default function VoiceCallSimulator({
       wsRef.current = ws
 
       ws.onopen = () => {
+        isConnectedRef.current = true
         setIsConnected(true)
         setStatusText(currentModeRef.current === 'ptt' ? 'Connected • Hold Space to speak' : 'Connected • Listening to you...')
         
@@ -275,13 +276,25 @@ export default function VoiceCallSimulator({
             setTimeout(() => {
               endCall()
             }, remainingMs)
-          } else if (msg.event === 'ai_finished' || msg.event === 'clear') {
+          } else if (msg.event === 'clear') {
             if (!pendingHangupRef.current) {
               if (audioCtxRef.current) {
                 nextPlayTimeRef.current = audioCtxRef.current.currentTime
               }
               setIsAiSpeaking(false)
               setStatusText(currentModeRef.current === 'ptt' ? 'Ready • Hold Space to speak' : 'Listening to you...')
+            }
+          } else if (msg.event === 'ai_finished') {
+            if (!pendingHangupRef.current) {
+              const remainingMs = audioCtxRef.current
+                ? Math.max(0, (nextPlayTimeRef.current - audioCtxRef.current.currentTime) * 1000 + 180)
+                : 0
+              setTimeout(() => {
+                if (!pendingHangupRef.current && isConnectedRef.current) {
+                  setIsAiSpeaking(false)
+                  setStatusText(currentModeRef.current === 'ptt' ? 'Ready • Hold Space to speak' : 'Listening to you...')
+                }
+              }, remainingMs)
             }
           }
         } catch (e) {
@@ -307,13 +320,23 @@ export default function VoiceCallSimulator({
       if (!audioCtx) return
 
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: false,
+          channelCount: 1,
+        }
       })
       mediaStreamRef.current = stream
 
       const source = audioCtx.createMediaStreamSource(stream)
+      const highPass = audioCtx.createBiquadFilter()
+      highPass.type = 'highpass'
+      highPass.frequency.value = 110
+      highPass.Q.value = 0.7
+
       const micGain = audioCtx.createGain()
-      micGain.gain.value = 1.0 // Clean unity gain
+      micGain.gain.value = 1.0 // Clean unity gain without AGC pumping room noise
 
       const scriptNode = audioCtx.createScriptProcessor(2048, 1, 1)
       scriptNodeRef.current = scriptNode
@@ -369,7 +392,8 @@ export default function VoiceCallSimulator({
         }
       }
 
-      source.connect(micGain)
+      source.connect(highPass)
+      highPass.connect(micGain)
       micGain.connect(scriptNode)
 
       // Prevent local mic feedback into local speakers
@@ -445,7 +469,7 @@ export default function VoiceCallSimulator({
     // Flush trailing silence to trigger server VAD turn-completion immediately
     if (isConnectedRef.current && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       const silenceB64 = btoa(String.fromCharCode(...new Array(160).fill(0xff)))
-      for (let i = 0; i < 28; i++) {
+      for (let i = 0; i < 32; i++) {
         wsRef.current.send(JSON.stringify({
           event: 'media',
           streamSid: streamSidRef.current,
@@ -505,7 +529,7 @@ export default function VoiceCallSimulator({
 
       // Flush silence to trigger server VAD
       const silenceB64 = btoa(String.fromCharCode(...new Array(160).fill(0xff)))
-      for (let j = 0; j < 30; j++) {
+      for (let j = 0; j < 34; j++) {
         wsRef.current?.send(JSON.stringify({
           event: 'media',
           streamSid: streamSidRef.current,

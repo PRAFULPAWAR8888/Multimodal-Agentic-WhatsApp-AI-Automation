@@ -1,10 +1,14 @@
 import json
 import base64
 import audioop
+import collections
 import wave
 import io
 import asyncio
 import uuid
+import numpy as np
+from scipy import signal
+from typing import Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Body
 from fastapi.responses import HTMLResponse, JSONResponse
 from loguru import logger
@@ -14,11 +18,41 @@ from whatsapp_agent.voice.tts.piper_tts import get_tts_provider
 
 router = APIRouter()
 
-# Energy threshold for Voice Activity Detection (8kHz linear PCM RMS)
-VAD_ENERGY_THRESHOLD = 900
-INTERRUPT_ENERGY_THRESHOLD = 2600  # High energy required to interrupt while AI is speaking
-SILENCE_FRAMES_THRESHOLD = 25      # ~500ms of quiet before considering speech turn completed
-MIN_SPEECH_FRAMES = 12             # At least ~240ms of actual speech frames above threshold
+# 2nd-order Butterworth bandpass (110 Hz - 3600 Hz @ 8kHz telephony rate):
+# removes fan/AC/desk rumble (<110Hz) and high-frequency hiss (>3600Hz) before VAD & STT.
+_TELEPHONY_8K_BANDPASS_SOS = signal.butter(2, [110, 3600], btype="bandpass", fs=8000, output="sos")
+
+# Adaptive VAD parameters for 8kHz 20ms telephony frames
+BASE_VAD_ENERGY_THRESHOLD = 650.0
+INTERRUPT_ENERGY_THRESHOLD = 2600.0  # High energy required to interrupt while AI is speaking
+SILENCE_FRAMES_THRESHOLD = 28        # ~560ms of quiet before considering speech turn completed
+MIN_SPEECH_FRAMES = 10               # At least ~200ms of actual filtered speech frames above threshold
+
+
+def _denoise_telephony_frame(
+    linear_pcm_bytes: bytes,
+    filter_zi: Any,
+) -> tuple[bytes, Any, float]:
+    """Filter an 8kHz 16-bit mono PCM chunk via stateful bandpass and return (clean_bytes, next_zi, rms)."""
+    pcm_arr = np.frombuffer(linear_pcm_bytes, dtype=np.int16).astype(np.float32)
+    if len(pcm_arr) == 0:
+        return b"", filter_zi, 0.0
+    filtered, next_zi = signal.sosfilt(_TELEPHONY_8K_BANDPASS_SOS, pcm_arr, zi=filter_zi)
+    clean_i16 = np.clip(filtered, -32768.0, 32767.0).astype(np.int16)
+    rms = float(np.sqrt(np.mean(clean_i16.astype(np.float32) ** 2)))
+    return clean_i16.tobytes(), next_zi, rms
+
+
+def _normalize_clean_pcm_for_stt(linear_pcm_bytes: bytes) -> bytes:
+    """Apply gentle peak normalization to clean filtered 16-bit PCM before Whisper STT."""
+    pcm_arr = np.frombuffer(linear_pcm_bytes, dtype=np.int16).astype(np.float32)
+    if len(pcm_arr) == 0:
+        return linear_pcm_bytes
+    peak = float(np.max(np.abs(pcm_arr)))
+    if 150.0 < peak < 12000.0:
+        gain = min(4.0, 14000.0 / peak)
+        pcm_arr = np.clip(pcm_arr * gain, -32768.0, 32767.0)
+    return pcm_arr.astype(np.int16).tobytes()
 
 @router.websocket("/ws/twilio/stream")
 async def twilio_media_stream(websocket: WebSocket):
@@ -32,16 +66,21 @@ async def twilio_media_stream(websocket: WebSocket):
     
     stream_sid = None
     
-    # VAD State
+    # VAD & Acoustic Noise Filtering State
     audio_buffer = bytearray()
+    pre_roll: collections.deque[bytes] = collections.deque(maxlen=12)  # ~240ms rolling pre-speech buffer
+    filter_zi = signal.sosfilt_zi(_TELEPHONY_8K_BANDPASS_SOS) * 0.0
+    noise_floor = 180.0
+    peak_speech_rms = 0.0
     silence_frames = 0
     speech_frames = 0
     interrupt_frames = 0
     is_user_speaking = False
-    
-    # Interruption State
+
+    # Interruption & Turn Serialization State
     ai_speaking = False
     current_response_task = None
+    turn_lock = asyncio.Lock()
     
     # Providers
     stt = get_stt_provider()
@@ -54,282 +93,280 @@ async def twilio_media_stream(websocket: WebSocket):
     contact_id = "phone-caller-" + str(uuid.uuid4())[:8]
     call_history: list[dict[str, str]] = []
 
-    async def process_speech_and_respond(mulaw_bytes: bytes, sid: str):
-        """Background task to run STT -> LLM -> TTS -> Twilio"""
-        nonlocal ai_speaking
-        try:
-            # 1. Convert accumulated 8kHz mulaw to 8kHz linear PCM
-            linear_pcm = audioop.ulaw2lin(mulaw_bytes, 2)
-            
-            # 2. Package as a standard WAV file in memory
-            wav_io = io.BytesIO()
-            with wave.open(wav_io, 'wb') as wav_file:
-                wav_file.setnchannels(1)
-                wav_file.setsampwidth(2)
-                wav_file.setframerate(8000)
-                wav_file.writeframes(linear_pcm)
-            wav_bytes = wav_io.getvalue()
-            
-            # 3. Transcribe with Whisper (High-Accuracy OpenAI Whisper with local Faster-Whisper fallback)
-            logger.info("twilio_stt_started", stream_sid=sid)
-            user_text = ""
-            from whatsapp_agent.config.settings import get_settings
-            settings = get_settings()
-
-            from whatsapp_agent.agents.profile_context import (
-                build_voice_prompt_and_greeting,
-                load_active_business_profile,
-                load_voice_knowledge_context,
-            )
-
-            profile = await load_active_business_profile(workspace_id=workspace_id)
-            _greeting, _base_voice_prompt, stt_hint = build_voice_prompt_and_greeting(profile)
-            business_name = str(profile.get("business_name") or "our team")
-
-            if settings.openai_api_key:
-                try:
-                    from openai import AsyncOpenAI
-                    client = AsyncOpenAI(api_key=settings.openai_api_key)
-                    wav_bio = io.BytesIO(wav_bytes)
-                    wav_bio.name = "caller.wav"
-                    tr_resp = await asyncio.wait_for(
-                        client.audio.transcriptions.create(
-                            model="whisper-1",
-                            file=wav_bio,
-                            language="en",
-                            prompt=stt_hint,
-                        ),
-                        timeout=3.0
-                    )
-                    user_text = tr_resp.text.strip()
-                except Exception as cloud_stt_err:
-                    logger.warning(f"cloud_stt_fallback_to_local: {cloud_stt_err}")
-
-            if not user_text:
-                stt_result = await stt.transcribe_bytes(wav_bytes, audio_format="wav")
-                user_text = stt_result.text.strip()
-            
-            # Discard empty, silence, or noise hallucinations
-            if not user_text or len(user_text.strip()) < 2:
-                logger.debug("twilio_stt_silence_ignored", stream_sid=sid)
+    async def _stream_mulaw_to_ws(mulaw_bytes: bytes, sid: str) -> None:
+        """Stream 8kHz mu-law audio chunks paced accurately so backend knows true speaker playback state."""
+        chunk_size = 3200  # 400ms @ 8kHz mu-law
+        last_chunk_dur = 0.0
+        for idx in range(0, len(mulaw_bytes), chunk_size):
+            if not ai_speaking:
+                logger.info("twilio_playback_interrupted", stream_sid=sid)
                 return
-
-            cleaned = user_text.lower().strip(" .,!?:;\n\t\"'")
-            WHISPER_NOISE_PHRASES = {
-                "", "you", "thanks for watching",
-                "thank you for watching", "thank you for watching.", "subtitles by",
-                "um", "uh", "so", "hello?", "yes", "yeah",
-                "silence", "[silence]", "[applause]", "[music]"
-            }
-            if cleaned in WHISPER_NOISE_PHRASES:
-                logger.debug("twilio_stt_whisper_noise_ignored", text=user_text, stream_sid=sid)
-                return
-                
-            logger.info("twilio_user_said", text=user_text, stream_sid=sid)
-            try:
-                await websocket.send_text(json.dumps({"event": "transcript", "role": "user", "text": user_text}))
-            except Exception:
-                pass
-            
-            # Fast keyword check for escalation / frustration (zero latency overhead)
-            FRUSTRATION_KEYWORDS = {"angry", "manager", "human", "agent", "supervisor", "escalate", "frustrated", "cheat", "scam", "lawyer", "sue", "cancel"}
-            text_lower = user_text.lower()
-            if any(kw in text_lower for kw in FRUSTRATION_KEYWORDS):
-                logger.warning("twilio_live_sentiment_escalation", stream_sid=sid, text=user_text)
-                handoff_msg = "I understand this is frustrating. I am transferring your call to a human representative right now. Please hold the line."
-                ai_speaking = True
-                handoff_audio = await tts.generate_twilio_audio(handoff_msg)
-                await websocket.send_text(json.dumps({"event": "clear", "streamSid": sid}))
-                for i in range(0, len(handoff_audio), 4000):
-                    if not ai_speaking:
-                        break
-                    chunk = handoff_audio[i:i+4000]
-                    payload_base64 = base64.b64encode(chunk).decode('utf-8')
-                    await websocket.send_text(json.dumps({
-                        "event": "media",
-                        "streamSid": sid,
-                        "media": {"payload": payload_base64}
-                    }))
-                    await asyncio.sleep(0.05)
-                ai_speaking = False
-                try:
-                    await websocket.send_text(json.dumps({"event": "ai_finished", "streamSid": sid}))
-                except Exception:
-                    pass
-                return
-
-            # 4. Conversational Phone Agent Turn (live BusinessProfile + workspace RAG Knowledge Base + CRM/Calendar Tools)
-            from whatsapp_agent.calling.voice_tools import run_voice_agent_turn, should_end_call
-
-            kb_context = await load_voice_knowledge_context(
-                workspace_id,
-                query=user_text,
-                top_k=4,
-                max_chars=2000,
-            )
-            _greeting, dynamic_voice_prompt, _ = build_voice_prompt_and_greeting(
-                profile,
-                knowledge_context=kb_context,
-                caller_phone=contact_id,
-            )
-            recent_history = call_history[-8:] if len(call_history) > 8 else list(call_history)
-            call_should_end = False
-
-            try:
-                logger.info("twilio_agent_running", stream_sid=sid, workspace_id=workspace_id, has_kb=bool(kb_context))
-                ai_text, executed_tools = await asyncio.wait_for(
-                    run_voice_agent_turn(
-                        system_prompt=dynamic_voice_prompt,
-                        user_text=user_text,
-                        conversation_history=recent_history,
-                        workspace_id=workspace_id,
-                        caller_phone=contact_id,
-                    ),
-                    timeout=10.0,
-                )
-                call_should_end = should_end_call(executed_tools)
-                if executed_tools:
-                    logger.info("twilio_voice_tools_executed", tools=[t.get("tool") for t in executed_tools], stream_sid=sid)
-            except Exception as e:
-                logger.warning(f"fast_voice_llm_fallback: {e}")
-                ai_text = f"Hello! Thanks for calling {business_name}. How can I assist you today?"
-
-            call_history.append({"role": "user", "content": user_text})
-            call_history.append({"role": "assistant", "content": ai_text})
-
-            logger.info("twilio_ai_replied", text=ai_text, stream_sid=sid)
-            try:
-                await websocket.send_text(json.dumps({"event": "transcript", "role": "ai", "text": ai_text}))
-            except Exception:
-                pass
-
-            # 4.5 Persist call transcript to customer history
-            try:
-                from whatsapp_agent.database.session import _get_session_factory
-                from whatsapp_agent.database.models.whatsapp import (
-                    WhatsAppAccount, WhatsAppContact, WhatsAppConversation,
-                    WhatsAppMessage, MessageDirection, MessageType, MessageStatus, Modality
-                )
-                from sqlalchemy import select
-                from datetime import datetime
-
-                factory = _get_session_factory()
-                async with factory() as db:
-                    ws_id_uuid = uuid.UUID(workspace_id)
-                    acct = (await db.execute(select(WhatsAppAccount).where(WhatsAppAccount.workspace_id == ws_id_uuid).limit(1))).scalar_one_or_none()
-                    if acct:
-                        contact = (await db.execute(select(WhatsAppContact).where(
-                            WhatsAppContact.workspace_id == ws_id_uuid,
-                            WhatsAppContact.wa_id == contact_id
-                        ).limit(1))).scalar_one_or_none()
-                        if not contact:
-                            contact = WhatsAppContact(
-                                workspace_id=ws_id_uuid,
-                                wa_id=contact_id,
-                                phone_number=contact_id,
-                                display_name="Voice Caller"
-                            )
-                            db.add(contact)
-                            await db.flush()
-
-                        conv = (await db.execute(select(WhatsAppConversation).where(
-                            WhatsAppConversation.workspace_id == ws_id_uuid,
-                            WhatsAppConversation.contact_id == contact.id
-                        ).limit(1))).scalar_one_or_none()
-                        if not conv:
-                            conv = WhatsAppConversation(
-                                workspace_id=ws_id_uuid,
-                                account_id=acct.id,
-                                contact_id=contact.id
-                            )
-                            db.add(conv)
-                            await db.flush()
-
-                        in_msg = WhatsAppMessage(
-                            workspace_id=ws_id_uuid,
-                            conversation_id=conv.id,
-                            account_id=acct.id,
-                            contact_id=contact.id,
-                            wamid=f"call-in-{uuid.uuid4()}",
-                            direction=MessageDirection.INBOUND,
-                            message_type=MessageType.AUDIO,
-                            modality=Modality.VOICE,
-                            body=user_text,
-                            transcription=user_text,
-                            is_voice_note=True,
-                            status=MessageStatus.RECEIVED,
-                            timestamp=datetime.now()
-                        )
-                        out_msg = WhatsAppMessage(
-                            workspace_id=ws_id_uuid,
-                            conversation_id=conv.id,
-                            account_id=acct.id,
-                            contact_id=contact.id,
-                            wamid=f"call-out-{uuid.uuid4()}",
-                            direction=MessageDirection.OUTBOUND,
-                            message_type=MessageType.AUDIO,
-                            modality=Modality.VOICE,
-                            body=ai_text,
-                            transcription=ai_text,
-                            is_voice_note=True,
-                            status=MessageStatus.SENT,
-                            timestamp=datetime.now()
-                        )
-                        conv.message_count += 2
-                        conv.ai_message_count += 1
-                        conv.last_message_at = out_msg.timestamp
-                        db.add(in_msg)
-                        db.add(out_msg)
-                        await db.commit()
-                        logger.info("twilio_call_logged_to_history", stream_sid=sid, conversation_id=str(conv.id))
-            except Exception as db_err:
-                logger.error(f"twilio_call_logging_failed: {db_err}")
-            
-            # 5. Generate TTS via Piper / Cloud
-            ai_speaking = True
-            logger.info("twilio_tts_started", stream_sid=sid)
-            ai_mulaw_bytes = await tts.generate_twilio_audio(ai_text)
-            
-            # 6. Stream back to Twilio / Web Phone
-            CHUNK_SIZE = 4000
-            for i in range(0, len(ai_mulaw_bytes), CHUNK_SIZE):
-                if not ai_speaking:
-                    logger.info("twilio_playback_interrupted", stream_sid=sid)
-                    break
-                    
-                chunk = ai_mulaw_bytes[i:i+CHUNK_SIZE]
-                payload_base64 = base64.b64encode(chunk).decode('utf-8')
-                
-                await websocket.send_text(json.dumps({
+            chunk = mulaw_bytes[idx : idx + chunk_size]
+            last_chunk_dur = len(chunk) / 8000.0
+            payload_base64 = base64.b64encode(chunk).decode("utf-8")
+            await websocket.send_text(
+                json.dumps({
                     "event": "media",
                     "streamSid": sid,
-                    "media": {
-                        "payload": payload_base64
-                    }
-                }))
-                await asyncio.sleep(0.08)
+                    "media": {"payload": payload_base64},
+                })
+            )
+            # Sleep slightly under real chunk duration so browser playback never underruns
+            # while preventing a multi-second echo window after streaming finishes.
+            await asyncio.sleep(max(0.05, last_chunk_dur - 0.06))
 
+        if ai_speaking and last_chunk_dur > 0:
+            await asyncio.sleep(min(0.35, last_chunk_dur * 0.65))
+
+    async def process_speech_and_respond(clean_linear_pcm: bytes, sid: str):
+        """Background task to run STT -> LLM -> TTS -> Twilio on filtered speech PCM."""
+        nonlocal ai_speaking
+        async with turn_lock:
             try:
-                await websocket.send_text(json.dumps({"event": "ai_finished", "streamSid": sid}))
-                if call_should_end:
-                    logger.info("twilio_terminating_call_after_goodbye", stream_sid=sid)
-                    await asyncio.sleep(0.45)
-                    await websocket.send_text(json.dumps({
-                        "event": "call_ended",
-                        "streamSid": sid,
-                        "reason": "caller_completed",
-                    }))
-                    await asyncio.sleep(0.15)
-                    await websocket.close()
-            except Exception:
-                pass
+                # 1. Normalize clean bandpass-filtered 8kHz PCM and package WAV in memory
+                normalized_pcm = _normalize_clean_pcm_for_stt(clean_linear_pcm)
+                wav_io = io.BytesIO()
+                with wave.open(wav_io, 'wb') as wav_file:
+                    wav_file.setnchannels(1)
+                    wav_file.setsampwidth(2)
+                    wav_file.setframerate(8000)
+                    wav_file.writeframes(normalized_pcm)
+                wav_bytes = wav_io.getvalue()
 
-        except asyncio.CancelledError:
-            logger.info("twilio_process_cancelled_by_interruption", stream_sid=sid)
-        except Exception as e:
-            logger.error(f"twilio_process_failed: {e}", exc_info=True, stream_sid=sid)
-        finally:
-            ai_speaking = False
+                # 2. Transcribe with pooled OpenAI client (multilingual auto-detect + STT hint)
+                logger.info("twilio_stt_started", stream_sid=sid, audio_bytes=len(wav_bytes))
+                user_text = ""
+                from whatsapp_agent.agents.llm_provider import get_openai_client
+                from whatsapp_agent.config.settings import get_settings
+                settings = get_settings()
+
+                from whatsapp_agent.agents.profile_context import (
+                    build_voice_prompt_and_greeting,
+                    load_active_business_profile,
+                    load_voice_knowledge_context,
+                )
+
+                profile = await load_active_business_profile(workspace_id=workspace_id)
+                _greeting, _base_voice_prompt, stt_hint = build_voice_prompt_and_greeting(profile)
+                business_name = str(profile.get("business_name") or "our team")
+
+                if settings.openai_api_key:
+                    try:
+                        client = get_openai_client()
+                        wav_bio = io.BytesIO(wav_bytes)
+                        wav_bio.name = "caller.wav"
+                        tr_resp = await asyncio.wait_for(
+                            client.audio.transcriptions.create(
+                                model="whisper-1",
+                                file=wav_bio,
+                                prompt=stt_hint,
+                            ),
+                            timeout=5.0
+                        )
+                        user_text = tr_resp.text.strip()
+                    except Exception as cloud_stt_err:
+                        logger.warning(f"cloud_stt_fallback_to_local: {cloud_stt_err}")
+
+                if not user_text:
+                    stt_result = await stt.transcribe_bytes(wav_bytes, audio_format="wav")
+                    user_text = stt_result.text.strip()
+            
+                # Discard empty, silence, or noise hallucinations
+                if not user_text or len(user_text.strip()) < 2:
+                    logger.debug("twilio_stt_silence_ignored", stream_sid=sid)
+                    return
+
+                cleaned = user_text.lower().strip(" .,!?:;\n\t\"'")
+                WHISPER_NOISE_PHRASES = {
+                    "", "you", "thanks for watching",
+                    "thank you for watching", "thank you for watching.", "subtitles by",
+                    "um", "uh", "so", "hello?", "yes", "yeah",
+                    "silence", "[silence]", "[applause]", "[music]"
+                }
+                if cleaned in WHISPER_NOISE_PHRASES:
+                    logger.debug("twilio_stt_whisper_noise_ignored", text=user_text, stream_sid=sid)
+                    return
+                
+                logger.info("twilio_user_said", text=user_text, stream_sid=sid)
+                try:
+                    await websocket.send_text(json.dumps({"event": "transcript", "role": "user", "text": user_text}))
+                except Exception:
+                    pass
+            
+                # Fast keyword check for escalation / frustration (zero latency overhead)
+                FRUSTRATION_KEYWORDS = {"angry", "manager", "human", "agent", "supervisor", "escalate", "frustrated", "cheat", "scam", "lawyer", "sue", "cancel"}
+                text_lower = user_text.lower()
+                if any(kw in text_lower for kw in FRUSTRATION_KEYWORDS):
+                    logger.warning("twilio_live_sentiment_escalation", stream_sid=sid, text=user_text)
+                    handoff_msg = "I understand this is frustrating. I am transferring your call to a human representative right now. Please hold the line."
+                    ai_speaking = True
+                    handoff_audio = await tts.generate_twilio_audio(handoff_msg)
+                    await websocket.send_text(json.dumps({"event": "clear", "streamSid": sid}))
+                    await _stream_mulaw_to_ws(handoff_audio, sid)
+                    ai_speaking = False
+                    try:
+                        await websocket.send_text(json.dumps({"event": "ai_finished", "streamSid": sid}))
+                    except Exception:
+                        pass
+                    return
+
+                # 4. Conversational Phone Agent Turn (live BusinessProfile + workspace RAG Knowledge Base + CRM/Calendar Tools)
+                from whatsapp_agent.calling.voice_tools import run_voice_agent_turn, should_end_call
+
+                kb_context = await load_voice_knowledge_context(
+                    workspace_id,
+                    query=user_text,
+                    top_k=4,
+                    max_chars=2000,
+                )
+                _greeting, dynamic_voice_prompt, _ = build_voice_prompt_and_greeting(
+                    profile,
+                    knowledge_context=kb_context,
+                    caller_phone=contact_id,
+                )
+                recent_history = call_history[-8:] if len(call_history) > 8 else list(call_history)
+                call_should_end = False
+
+                try:
+                    logger.info("twilio_agent_running", stream_sid=sid, workspace_id=workspace_id, has_kb=bool(kb_context))
+                    ai_text, executed_tools = await asyncio.wait_for(
+                        run_voice_agent_turn(
+                            system_prompt=dynamic_voice_prompt,
+                            user_text=user_text,
+                            conversation_history=recent_history,
+                            workspace_id=workspace_id,
+                            caller_phone=contact_id,
+                        ),
+                        timeout=10.0,
+                    )
+                    call_should_end = should_end_call(executed_tools)
+                    if executed_tools:
+                        logger.info("twilio_voice_tools_executed", tools=[t.get("tool") for t in executed_tools], stream_sid=sid)
+                except Exception as e:
+                    logger.warning(f"fast_voice_llm_fallback: {e}")
+                    ai_text = f"Hello! Thanks for calling {business_name}. How can I assist you today?"
+
+                call_history.append({"role": "user", "content": user_text})
+                call_history.append({"role": "assistant", "content": ai_text})
+
+                logger.info("twilio_ai_replied", text=ai_text, stream_sid=sid)
+                try:
+                    await websocket.send_text(json.dumps({"event": "transcript", "role": "ai", "text": ai_text}))
+                except Exception:
+                    pass
+
+                # 4.5 Persist call transcript to customer history
+                try:
+                    from whatsapp_agent.database.session import _get_session_factory
+                    from whatsapp_agent.database.models.whatsapp import (
+                        WhatsAppAccount, WhatsAppContact, WhatsAppConversation,
+                        WhatsAppMessage, MessageDirection, MessageType, MessageStatus, Modality
+                    )
+                    from sqlalchemy import select
+                    from datetime import datetime
+
+                    factory = _get_session_factory()
+                    async with factory() as db:
+                        ws_id_uuid = uuid.UUID(workspace_id)
+                        acct = (await db.execute(select(WhatsAppAccount).where(WhatsAppAccount.workspace_id == ws_id_uuid).limit(1))).scalar_one_or_none()
+                        if acct:
+                            contact = (await db.execute(select(WhatsAppContact).where(
+                                WhatsAppContact.workspace_id == ws_id_uuid,
+                                WhatsAppContact.wa_id == contact_id
+                            ).limit(1))).scalar_one_or_none()
+                            if not contact:
+                                contact = WhatsAppContact(
+                                    workspace_id=ws_id_uuid,
+                                    wa_id=contact_id,
+                                    phone_number=contact_id,
+                                    display_name="Voice Caller"
+                                )
+                                db.add(contact)
+                                await db.flush()
+
+                            conv = (await db.execute(select(WhatsAppConversation).where(
+                                WhatsAppConversation.workspace_id == ws_id_uuid,
+                                WhatsAppConversation.contact_id == contact.id
+                            ).limit(1))).scalar_one_or_none()
+                            if not conv:
+                                conv = WhatsAppConversation(
+                                    workspace_id=ws_id_uuid,
+                                    account_id=acct.id,
+                                    contact_id=contact.id
+                                )
+                                db.add(conv)
+                                await db.flush()
+
+                            in_msg = WhatsAppMessage(
+                                workspace_id=ws_id_uuid,
+                                conversation_id=conv.id,
+                                account_id=acct.id,
+                                contact_id=contact.id,
+                                wamid=f"call-in-{uuid.uuid4()}",
+                                direction=MessageDirection.INBOUND,
+                                message_type=MessageType.AUDIO,
+                                modality=Modality.VOICE,
+                                body=user_text,
+                                transcription=user_text,
+                                is_voice_note=True,
+                                status=MessageStatus.RECEIVED,
+                                timestamp=datetime.now()
+                            )
+                            out_msg = WhatsAppMessage(
+                                workspace_id=ws_id_uuid,
+                                conversation_id=conv.id,
+                                account_id=acct.id,
+                                contact_id=contact.id,
+                                wamid=f"call-out-{uuid.uuid4()}",
+                                direction=MessageDirection.OUTBOUND,
+                                message_type=MessageType.AUDIO,
+                                modality=Modality.VOICE,
+                                body=ai_text,
+                                transcription=ai_text,
+                                is_voice_note=True,
+                                status=MessageStatus.SENT,
+                                timestamp=datetime.now()
+                            )
+                            conv.message_count += 2
+                            conv.ai_message_count += 1
+                            conv.last_message_at = out_msg.timestamp
+                            db.add(in_msg)
+                            db.add(out_msg)
+                            await db.commit()
+                            logger.info("twilio_call_logged_to_history", stream_sid=sid, conversation_id=str(conv.id))
+                except Exception as db_err:
+                    logger.error(f"twilio_call_logging_failed: {db_err}")
+            
+                # 5. Generate TTS via Piper / Cloud
+                ai_speaking = True
+                logger.info("twilio_tts_started", stream_sid=sid)
+                ai_mulaw_bytes = await tts.generate_twilio_audio(ai_text)
+            
+                # 6. Stream back to Twilio / Web Phone with accurate pacing
+                await _stream_mulaw_to_ws(ai_mulaw_bytes, sid)
+                ai_speaking = False
+
+                try:
+                    await websocket.send_text(json.dumps({"event": "ai_finished", "streamSid": sid}))
+                    if call_should_end:
+                        logger.info("twilio_terminating_call_after_goodbye", stream_sid=sid)
+                        await asyncio.sleep(0.45)
+                        await websocket.send_text(json.dumps({
+                            "event": "call_ended",
+                            "streamSid": sid,
+                            "reason": "caller_completed",
+                        }))
+                        await asyncio.sleep(0.15)
+                        await websocket.close()
+                except Exception:
+                    pass
+
+            except asyncio.CancelledError:
+                logger.info("twilio_process_cancelled_by_interruption", stream_sid=sid)
+            except Exception as e:
+                logger.error(f"twilio_process_failed: {e}", exc_info=True, stream_sid=sid)
+            finally:
+                ai_speaking = False
 
 
     try:
@@ -366,18 +403,27 @@ async def twilio_media_stream(websocket: WebSocket):
                     
                 payload = message["media"]["payload"]
                 audio_chunk = base64.b64decode(payload)
-                
-                # VAD using audioop RMS (Root Mean Square energy)
+
+                # Decode 8kHz mu-law to 16-bit PCM and apply 110Hz-3600Hz bandpass noise filter
                 linear_chunk = audioop.ulaw2lin(audio_chunk, 2)
-                energy = audioop.rms(linear_chunk, 2)
-                
+                clean_pcm, filter_zi, energy = _denoise_telephony_frame(linear_chunk, filter_zi)
+                if not clean_pcm:
+                    continue
+                pre_roll.append(clean_pcm)
+
+                # Adapt ambient noise floor during silence (ignore fan/AC hum dynamically)
+                if not is_user_speaking and not ai_speaking and energy < 650.0:
+                    noise_floor = 0.95 * noise_floor + 0.05 * energy
+
+                vad_threshold = max(BASE_VAD_ENERGY_THRESHOLD, noise_floor * 2.4)
+                interrupt_threshold = max(INTERRUPT_ENERGY_THRESHOLD, noise_floor * 5.0)
+
                 # If AI is currently speaking:
                 if ai_speaking:
-                    # Echo prevention: discard normal audio so speakers don't loop back
-                    if energy > INTERRUPT_ENERGY_THRESHOLD:
+                    if energy > interrupt_threshold:
                         interrupt_frames += 1
-                        if interrupt_frames >= 6: # ~120ms of firm loud user interruption
-                            logger.info("twilio_interrupted_by_caller_voice", stream_sid=stream_sid, energy=energy)
+                        if interrupt_frames >= 8:  # ~160ms of deliberate loud user speech
+                            logger.info("twilio_interrupted_by_caller_voice", stream_sid=stream_sid, energy=round(energy, 1))
                             ai_speaking = False
                             if current_response_task and not current_response_task.done():
                                 current_response_task.cancel()
@@ -386,8 +432,11 @@ async def twilio_media_stream(websocket: WebSocket):
                                 "streamSid": stream_sid
                             }))
                             audio_buffer.clear()
+                            for pr in pre_roll:
+                                audio_buffer.extend(pr)
                             is_user_speaking = True
                             speech_frames = interrupt_frames
+                            peak_speech_rms = energy
                             silence_frames = 0
                     else:
                         interrupt_frames = 0
@@ -395,36 +444,55 @@ async def twilio_media_stream(websocket: WebSocket):
 
                 # If AI is NOT speaking:
                 interrupt_frames = 0
-                if energy > VAD_ENERGY_THRESHOLD:
+                if energy > vad_threshold:
                     silence_frames = 0
                     speech_frames += 1
+                    peak_speech_rms = max(peak_speech_rms, energy)
                     if not is_user_speaking:
                         is_user_speaking = True
-                        logger.debug("twilio_vad_speech_started")
-                    audio_buffer.extend(audio_chunk)
+                        audio_buffer.clear()
+                        for pr in pre_roll:
+                            audio_buffer.extend(pr)
+                        logger.debug("twilio_vad_speech_started", threshold=round(vad_threshold, 1), energy=round(energy, 1))
+                    else:
+                        audio_buffer.extend(clean_pcm)
                 else:
                     if is_user_speaking:
                         silence_frames += 1
-                        audio_buffer.extend(audio_chunk)
-                        
-                        # Turn complete when silence threshold is reached
+                        audio_buffer.extend(clean_pcm)
+
                         if silence_frames > SILENCE_FRAMES_THRESHOLD:
                             is_user_speaking = False
-                            logger.debug("twilio_vad_speech_ended", speech_frames=speech_frames)
-                            
-                            speech_bytes = bytes(audio_buffer)
+                            logger.debug(
+                                "twilio_vad_speech_ended",
+                                speech_frames=speech_frames,
+                                peak_rms=round(peak_speech_rms, 1),
+                            )
+
+                            speech_pcm_bytes = bytes(audio_buffer)
                             audio_buffer.clear()
-                            
-                            # Discard transient blips, breaths, clicks
-                            if speech_frames >= MIN_SPEECH_FRAMES and len(speech_bytes) >= 9600:
+
+                            # Guard against clicks/room-noise bursts: require real duration + peak energy
+                            min_peak_required = max(850.0, noise_floor * 2.8)
+                            if (
+                                speech_frames >= MIN_SPEECH_FRAMES
+                                and peak_speech_rms >= min_peak_required
+                                and len(speech_pcm_bytes) >= 12800
+                            ):
                                 current_response_task = asyncio.create_task(
-                                    process_speech_and_respond(speech_bytes, stream_sid)
+                                    process_speech_and_respond(speech_pcm_bytes, stream_sid)
                                 )
                             else:
-                                logger.debug("twilio_vad_dropped_short_noise", speech_frames=speech_frames, total_bytes=len(speech_bytes))
-                            
+                                logger.debug(
+                                    "twilio_vad_dropped_short_noise",
+                                    speech_frames=speech_frames,
+                                    peak_rms=round(peak_speech_rms, 1),
+                                    total_bytes=len(speech_pcm_bytes),
+                                )
+
                             speech_frames = 0
                             silence_frames = 0
+                            peak_speech_rms = 0.0
                                 
             elif event == "stop":
                 logger.info("twilio_stream_stopped", stream_sid=stream_sid)
