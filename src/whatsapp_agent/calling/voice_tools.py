@@ -1,0 +1,321 @@
+"""
+Shared Voice Call Tools & Execution Runner.
+
+Provides CRM lead capture/updating and Google Calendar/Meet scheduling tools
+for both WebRTC WhatsApp voice calls and Twilio/Web Simulator voice calls.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta
+from typing import Any
+
+from whatsapp_agent.observability.logging import get_logger
+from whatsapp_agent.tools.definitions.calendar_tools import book_appointment, get_availability
+from whatsapp_agent.tools.definitions.crm_tools import update_crm_lead
+from whatsapp_agent.tools.definitions.lead_tools import upsert_lead_record
+
+logger = get_logger(__name__)
+
+_TOOL_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "save_client_lead",
+        "description": (
+            "Save or update a caller's lead and project details in the CRM and database "
+            "whenever they want to build, develop, manufacture, or purchase anything, or share "
+            "their name, phone, email, company, address, budget, or project requirements."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "customer_name": {"type": "string", "description": "Caller's full name."},
+                "phone": {"type": "string", "description": "Caller's phone number."},
+                "email": {"type": "string", "description": "Caller's email address."},
+                "company": {"type": "string", "description": "Caller's company or organization."},
+                "address": {"type": "string", "description": "Caller's city, address, or location."},
+                "requirement": {
+                    "type": "string",
+                    "description": "What they want to build, develop, manufacture, or need help with.",
+                },
+                "budget": {"type": "string", "description": "Stated project budget if mentioned."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "get_calendar_availability",
+        "description": "Check available meeting slots on the business calendar for a specific date.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "date": {
+                    "type": "string",
+                    "description": "Date to check in YYYY-MM-DD format (e.g. 2026-12-17).",
+                }
+            },
+            "required": ["date"],
+        },
+    },
+    {
+        "name": "schedule_meeting",
+        "description": "Book an appointment or discovery call and generate a Google Meet link if configured.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "date": {"type": "string", "description": "Date to book in YYYY-MM-DD format."},
+                "time": {"type": "string", "description": "Time slot (e.g. '10:00 AM', '2:30 PM', '14:00')."},
+                "name": {"type": "string", "description": "Caller's full name."},
+                "phone": {"type": "string", "description": "Caller's phone number."},
+                "email": {"type": "string", "description": "Caller's email address if available."},
+            },
+            "required": ["date", "time", "name"],
+        },
+    },
+]
+
+# OpenAI Chat Completions format
+VOICE_TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {"type": "function", "function": spec} for spec in _TOOL_SPECS
+]
+
+# OpenAI Realtime API format
+VOICE_REALTIME_TOOLS: list[dict[str, Any]] = [
+    {"type": "function", **spec} for spec in _TOOL_SPECS
+]
+
+_PLACEHOLDER_PHONES = {"unknown", "none", "not specified", "not provided", "pending", ""}
+
+
+def _resolve_date_string(raw_date: str | None) -> str:
+    """Resolve 'today', 'tomorrow', or YYYY-MM-DD strings into YYYY-MM-DD."""
+    cleaned = (raw_date or "").strip().lower()
+    today = datetime.now().date()
+    if not cleaned or cleaned == "today":
+        return today.strftime("%Y-%m-%d")
+    if cleaned == "tomorrow":
+        return (today + timedelta(days=1)).strftime("%Y-%m-%d")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+        return cleaned
+    return (raw_date or "").strip() or today.strftime("%Y-%m-%d")
+
+
+def _clean_phone(phone: str | None, fallback_phone: str | None) -> str:
+    candidate = (phone or "").strip()
+    if candidate.lower() not in _PLACEHOLDER_PHONES:
+        return candidate
+    fb = (fallback_phone or "").strip()
+    if fb.lower() not in _PLACEHOLDER_PHONES:
+        return fb
+    return "voice-caller"
+
+
+def _is_real_whatsapp_number(phone: str) -> bool:
+    digits = re.sub(r"\D", "", phone)
+    return len(digits) >= 8 and not phone.startswith("phone-caller-") and not phone.startswith("voice-caller")
+
+
+async def execute_voice_tool(
+    tool_name: str,
+    arguments: dict[str, Any] | str,
+    *,
+    workspace_id: str | None = None,
+    caller_phone: str | None = None,
+) -> dict[str, Any]:
+    """Execute a voice call tool safely and return a JSON-serializable result dict."""
+    if isinstance(arguments, str):
+        try:
+            args: dict[str, Any] = json.loads(arguments) if arguments.strip() else {}
+        except json.JSONDecodeError:
+            args = {}
+    else:
+        args = dict(arguments or {})
+
+    logger.info(
+        "executing_voice_tool",
+        tool=tool_name,
+        workspace_id=workspace_id,
+        caller_phone=caller_phone,
+        args=args,
+    )
+
+    if tool_name == "save_client_lead":
+        resolved_phone = _clean_phone(args.get("phone"), caller_phone)
+        name = (args.get("customer_name") or args.get("name") or "").strip() or None
+        email = (args.get("email") or "").strip() or None
+        company = (args.get("company") or "").strip() or None
+        address = (args.get("address") or "").strip() or None
+        requirement = (args.get("requirement") or args.get("reasons_to_reach_us") or "").strip() or None
+        budget = (args.get("budget") or "").strip() or None
+
+        crm_res = await update_crm_lead(
+            workspace_id=workspace_id,
+            phone=resolved_phone,
+            client_name=name,
+            email=email,
+            company=company,
+            address=address,
+            reasons_to_reach_us=requirement,
+            lead_score=85,
+        )
+
+        # Also save budget/qualified lead details via upsert_lead_record when workspace_id is known
+        if workspace_id and budget:
+            try:
+                await upsert_lead_record(
+                    workspace_id=workspace_id,
+                    qualification_score=85,
+                    phone=resolved_phone,
+                    customer_name=name,
+                    company=company,
+                    email=email,
+                    budget=budget,
+                    requirement=requirement,
+                )
+            except Exception as upsert_exc:
+                logger.warning("voice_lead_budget_upsert_failed", error=str(upsert_exc))
+
+        return {
+            "success": crm_res.get("status") == "success" or bool(crm_res.get("local_db_saved")),
+            "lead_id": crm_res.get("lead_id"),
+            "local_db_saved": crm_res.get("local_db_saved", False),
+            "external_crm_synced": crm_res.get("external_crm_synced", False),
+            "phone": resolved_phone,
+            "captured": {
+                k: v
+                for k, v in {
+                    "customer_name": name,
+                    "email": email,
+                    "phone": resolved_phone,
+                    "company": company,
+                    "address": address,
+                    "requirement": requirement,
+                    "budget": budget,
+                }.items()
+                if v
+            },
+        }
+
+    if tool_name == "get_calendar_availability":
+        date_str = _resolve_date_string(args.get("date"))
+        slots = await get_availability(date=date_str)
+        return {"date": date_str, "availability": slots}
+
+    if tool_name == "schedule_meeting":
+        date_str = _resolve_date_string(args.get("date"))
+        time_str = str(args.get("time") or "10:00 AM").strip()
+        name = str(args.get("name") or args.get("customer_name") or "Valued Caller").strip()
+        resolved_phone = _clean_phone(args.get("phone"), caller_phone)
+        email = (args.get("email") or "").strip() or None
+
+        booking_res = await book_appointment(
+            date=date_str,
+            time=time_str,
+            name=name,
+            phone=resolved_phone,
+        )
+
+        # Record the booked appointment in CRM/Leads too
+        meet_link = booking_res.get("meet_link") if isinstance(booking_res, dict) else None
+        meeting_note = f"Scheduled meeting on {date_str} at {time_str}"
+        if meet_link:
+            meeting_note += f" (Meet: {meet_link})"
+
+        if workspace_id:
+            try:
+                await update_crm_lead(
+                    workspace_id=workspace_id,
+                    phone=resolved_phone,
+                    client_name=name,
+                    email=email,
+                    reasons_to_reach_us=meeting_note,
+                    lead_score=90,
+                )
+            except Exception as crm_exc:
+                logger.warning("voice_meeting_crm_sync_failed", error=str(crm_exc))
+
+        # Best-effort: share clickable Meet link on WhatsApp if caller is on a real phone number
+        if meet_link and _is_real_whatsapp_number(resolved_phone):
+            try:
+                from whatsapp_agent.whatsapp.providers.base import SendTextRequest
+                from whatsapp_agent.whatsapp.providers.factory import get_whatsapp_provider
+
+                wa_provider = get_whatsapp_provider()
+                await wa_provider.send_text_message(
+                    SendTextRequest(
+                        to=resolved_phone,
+                        body=(
+                            f"Hi {name}, your meeting is confirmed for {date_str} at {time_str}.\n"
+                            f"Google Meet link: {meet_link}"
+                        ),
+                    )
+                )
+            except Exception as wa_exc:
+                logger.warning("voice_meeting_whatsapp_send_failed", error=str(wa_exc))
+
+        return dict(booking_res) if isinstance(booking_res, dict) else {"result": booking_res}
+
+    return {"error": f"Unknown voice tool: {tool_name}"}
+
+
+async def run_voice_agent_turn(
+    *,
+    system_prompt: str,
+    user_text: str,
+    conversation_history: list[dict[str, str]] | None = None,
+    workspace_id: str | None = None,
+    caller_phone: str | None = None,
+    max_loops: int = 3,
+) -> tuple[str, list[dict[str, Any]]]:
+    """
+    Execute a voice agent conversational turn with CRM & Calendar tool-calling support.
+
+    Returns (spoken_reply_text, executed_tool_records).
+    """
+    from whatsapp_agent.agents.llm_provider import get_llm_provider
+
+    llm = get_llm_provider()
+    working_history = list(conversation_history or [])
+    current_message = user_text
+    executed_tools: list[dict[str, Any]] = []
+
+    for _ in range(max_loops):
+        resp, tool_calls = await llm.complete_with_tools(
+            system_prompt=system_prompt,
+            user_message=current_message,
+            tools=VOICE_TOOL_SCHEMAS,
+            conversation_history=working_history,
+        )
+
+        if not tool_calls:
+            return resp.content.strip(), executed_tools
+
+        observations: list[str] = []
+        for tc in tool_calls:
+            fn = tc.get("function", {})
+            fn_name = str(fn.get("name") or "")
+            raw_args = fn.get("arguments") or "{}"
+            try:
+                result = await execute_voice_tool(
+                    fn_name,
+                    raw_args,
+                    workspace_id=workspace_id,
+                    caller_phone=caller_phone,
+                )
+            except Exception as tool_exc:
+                logger.error("voice_tool_execution_failed", tool=fn_name, error=str(tool_exc))
+                result = {"error": str(tool_exc)}
+
+            executed_tools.append({"tool": fn_name, "result": result})
+            observations.append(f"Tool {fn_name} result: {json.dumps(result)}")
+
+        working_history.append({"role": "user", "content": current_message})
+        working_history.append({"role": "assistant", "content": "Updating CRM and calendar now."})
+        current_message = (
+            "OBSERVATION from CRM & Calendar tools:\n"
+            + "\n".join(observations)
+            + "\nNow give a concise, natural spoken reply confirming the action or asking for any remaining details."
+        )
+
+    return "Got it! Let me know if you need anything else.", executed_tools

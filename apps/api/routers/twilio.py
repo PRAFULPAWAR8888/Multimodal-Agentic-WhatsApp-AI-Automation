@@ -158,9 +158,8 @@ async def twilio_media_stream(websocket: WebSocket):
                     pass
                 return
 
-            # 4. Conversational Phone Agent Turn (live BusinessProfile + workspace RAG Knowledge Base)
-            from whatsapp_agent.agents.llm_provider import get_llm_provider
-            llm = get_llm_provider()
+            # 4. Conversational Phone Agent Turn (live BusinessProfile + workspace RAG Knowledge Base + CRM/Calendar Tools)
+            from whatsapp_agent.calling.voice_tools import run_voice_agent_turn
 
             kb_context = await load_voice_knowledge_context(
                 workspace_id,
@@ -171,22 +170,24 @@ async def twilio_media_stream(websocket: WebSocket):
             _greeting, dynamic_voice_prompt, _ = build_voice_prompt_and_greeting(
                 profile,
                 knowledge_context=kb_context,
+                caller_phone=contact_id,
             )
             recent_history = call_history[-8:] if len(call_history) > 8 else list(call_history)
 
             try:
                 logger.info("twilio_agent_running", stream_sid=sid, workspace_id=workspace_id, has_kb=bool(kb_context))
-                ai_resp = await asyncio.wait_for(
-                    llm.complete(
+                ai_text, executed_tools = await asyncio.wait_for(
+                    run_voice_agent_turn(
                         system_prompt=dynamic_voice_prompt,
-                        user_message=user_text,
+                        user_text=user_text,
                         conversation_history=recent_history,
-                        temperature=0.3,
-                        max_tokens=90
+                        workspace_id=workspace_id,
+                        caller_phone=contact_id,
                     ),
-                    timeout=3.5
+                    timeout=10.0,
                 )
-                ai_text = ai_resp.content.strip()
+                if executed_tools:
+                    logger.info("twilio_voice_tools_executed", tools=[t.get("tool") for t in executed_tools], stream_sid=sid)
             except Exception as e:
                 logger.warning(f"fast_voice_llm_fallback: {e}")
                 ai_text = f"Hello! Thanks for calling {business_name}. How can I assist you today?"

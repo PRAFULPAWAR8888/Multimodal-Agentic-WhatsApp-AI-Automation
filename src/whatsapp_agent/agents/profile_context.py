@@ -98,11 +98,14 @@ def build_identity_and_guardrails(
 def build_voice_prompt_and_greeting(
     profile: dict[str, Any] | None,
     knowledge_context: str = "",
+    caller_phone: str = "",
 ) -> tuple[str, str, str]:
     """
     Build (greeting, voice_system_prompt, stt_hint_prompt) from BusinessProfile
     and optional workspace Knowledge Base context for live WhatsApp/Twilio phone calls.
     """
+    from datetime import datetime
+
     prof = profile or {}
     persona_name = str(prof.get("ai_persona_name") or "AI Assistant").strip()
     business_name = str(prof.get("business_name") or "Our Business").strip()
@@ -111,6 +114,7 @@ def build_voice_prompt_and_greeting(
     description = str(prof.get("business_description") or "").strip()
     custom_instructions = str(prof.get("ai_custom_instructions") or "").strip()
     restrictions = str(prof.get("ai_restrictions") or "").strip()
+    today_str = datetime.now().strftime("%Y-%m-%d (%A)")
 
     if business_name and business_name not in ("Our Business", "Default Workspace"):
         greeting = f"Hello! {persona_name} speaking from {business_name}. How can I help you today?"
@@ -120,8 +124,11 @@ def build_voice_prompt_and_greeting(
     prompt_parts = [
         f"You are {persona_name} ({persona_role}) representing {business_name}.",
         f"Tone: {persona_tone}.",
+        f"Today's date is {today_str}.",
         "You are speaking live on a phone call. Respond fast, warmly, naturally, and directly like a real human.",
     ]
+    if caller_phone:
+        prompt_parts.append(f"Caller phone/ID: {caller_phone}.")
     if description:
         prompt_parts.append(f"Company background: {description}")
     if custom_instructions:
@@ -136,6 +143,13 @@ def build_voice_prompt_and_greeting(
             f"WORKSPACE KNOWLEDGE BASE (use these facts to answer caller questions accurately; "
             f"never fall back to older or unrelated company facts):\n{knowledge_context.strip()}"
         )
+    prompt_parts.append(
+        "CRM LEAD CAPTURE & MEETING SCHEDULING RULES: "
+        "1. If the caller wants to build, develop, manufacture, or purchase any custom project or product, "
+        "politely collect their Full Name, Email, Phone Number, Company/Location, and Requirements (1-2 details per turn so it feels natural on a call). "
+        "2. Whenever the caller shares contact or requirement details, IMMEDIATELY call the `save_client_lead` tool to save/update them in the CRM. Never claim you saved details without calling `save_client_lead`. "
+        "3. If the caller wants to schedule a meeting or discovery call, ask for their preferred date and time, check slots using `get_calendar_availability`, and book it using `schedule_meeting` once they confirm. Never claim a meeting is booked without calling `schedule_meeting`."
+    )
     prompt_parts.append(
         "CONVERSATION STYLE: "
         "1. Answer the caller's exact question directly in 1 to 2 short spoken sentences (under 35 words). "

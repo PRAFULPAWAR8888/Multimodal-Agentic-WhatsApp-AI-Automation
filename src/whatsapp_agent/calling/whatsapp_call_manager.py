@@ -274,6 +274,7 @@ class WhatsAppCallManager:
         self.call_history: dict[str, list[dict[str, str]]] = {}
         self.call_contexts: dict[str, tuple[str, str, str]] = {}
         self.call_workspaces: dict[str, str] = {}
+        self.call_callers: dict[str, str] = {}
         self.call_turn_tasks: dict[str, asyncio.Task[None]] = {}
         self.realtime_sockets: dict[str, Any] = {}
         self._cached_greeting_text: str | None = None
@@ -358,13 +359,16 @@ class WhatsAppCallManager:
                 call_id,
                 (DEFAULT_GREETING, DEFAULT_VOICE_SYSTEM_PROMPT, DEFAULT_STT_HINT),
             )
+            from whatsapp_agent.calling.voice_tools import VOICE_REALTIME_TOOLS
 
-            # Configure Realtime session for natural phone call cadence
+            # Configure Realtime session for natural phone call cadence + CRM/Calendar tools
             await ws.send(json.dumps({
                 "type": "session.update",
                 "session": {
                     "type": "realtime",
                     "instructions": voice_instructions,
+                    "tools": VOICE_REALTIME_TOOLS,
+                    "tool_choice": "auto",
                     "audio": {
                         "input": {
                             "format": {"type": "audio/pcm", "rate": REALTIME_RATE},
@@ -492,6 +496,7 @@ class WhatsAppCallManager:
 
         pc = RTCPeerConnection()
         self.active_calls[call_id] = pc
+        self.call_callers[call_id] = caller
 
         ai_track = AIAudioTrack()
         self.call_tracks[call_id] = ai_track
@@ -538,6 +543,7 @@ class WhatsAppCallManager:
             greeting_text, voice_instructions, stt_hint = build_voice_prompt_and_greeting(
                 profile,
                 knowledge_context=kb_context,
+                caller_phone=caller,
             )
             self.call_contexts[call_id] = (greeting_text, voice_instructions, stt_hint)
 
@@ -718,6 +724,8 @@ class WhatsAppCallManager:
                         if transcript:
                             logger.info("whatsapp_call_caller_spoke", call_id=call_id, text=transcript)
                             asyncio.create_task(self._refresh_realtime_kb_instructions(call_id, transcript, ws))
+                    elif ev_type == "response.function_call_arguments.done":
+                        asyncio.create_task(self._handle_realtime_tool_call(call_id, ev, ws))
                     elif ev_type == "response.output_audio_transcript.done":
                         reply_text = (ev.get("transcript") or "").strip()
                         if reply_text:
@@ -970,22 +978,64 @@ class WhatsAppCallManager:
             if client:
                 await self._stream_response_and_speak(user_text, ai_track, call_id, client)
             else:
-                from whatsapp_agent.agents.llm_provider import get_llm_provider
+                from whatsapp_agent.calling.voice_tools import run_voice_agent_turn
                 live_instructions = await self._build_live_voice_instructions(call_id, user_text)
-                llm = get_llm_provider()
-                ai_resp = await llm.complete(
+                ws_id = self.call_workspaces.get(call_id)
+                caller_phone = self.call_callers.get(call_id) or caller
+                history = self.call_history.get(call_id, [])[:-1]
+                ai_text, executed_tools = await run_voice_agent_turn(
                     system_prompt=live_instructions,
-                    user_message=user_text,
-                    temperature=0.3,
-                    max_tokens=80,
+                    user_text=user_text,
+                    conversation_history=history[-8:],
+                    workspace_id=ws_id,
+                    caller_phone=caller_phone,
                 )
-                ai_text = ai_resp.content.strip()
-                self.call_history[call_id].append({"role": "assistant", "content": ai_text})
-                await self._synthesize_and_speak(ai_track, ai_text)
+                if executed_tools:
+                    logger.info("whatsapp_call_voice_tools_executed", call_id=call_id, tools=[t.get("tool") for t in executed_tools])
+                if ai_text:
+                    self.call_history[call_id].append({"role": "assistant", "content": ai_text})
+                    await self._synthesize_and_speak(ai_track, ai_text)
         except asyncio.CancelledError:
             logger.info("user_turn_cancelled_due_to_interruption", call_id=call_id)
         except Exception as e:
             logger.error("error_handling_user_turn", call_id=call_id, error=str(e))
+
+    async def _handle_realtime_tool_call(self, call_id: str, ev: dict[str, Any], ws: Any) -> None:
+        """Execute CRM/Calendar tool requested by OpenAI Realtime and return result to session."""
+        fc_call_id = str(ev.get("call_id") or "")
+        fn_name = str(ev.get("name") or "")
+        raw_args = ev.get("arguments") or "{}"
+        if not fc_call_id or not fn_name:
+            return
+
+        try:
+            from whatsapp_agent.calling.voice_tools import execute_voice_tool
+
+            result = await execute_voice_tool(
+                fn_name,
+                raw_args,
+                workspace_id=self.call_workspaces.get(call_id),
+                caller_phone=self.call_callers.get(call_id),
+            )
+        except Exception as exc:
+            logger.error("realtime_voice_tool_failed", call_id=call_id, tool=fn_name, error=str(exc))
+            result = {"error": str(exc)}
+
+        if call_id not in self.active_calls:
+            return
+
+        try:
+            await ws.send(json.dumps({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "function_call_output",
+                    "call_id": fc_call_id,
+                    "output": json.dumps(result),
+                },
+            }))
+            await ws.send(json.dumps({"type": "response.create"}))
+        except Exception as send_exc:
+            logger.warning("realtime_tool_response_send_failed", call_id=call_id, error=str(send_exc))
 
     async def _build_live_voice_instructions(self, call_id: str, query_text: str) -> str:
         """Load fresh workspace profile and query-specific Knowledge Base chunks for a call turn."""
@@ -1005,7 +1055,11 @@ class WhatsAppCallManager:
                 top_k=5,
                 max_chars=2800,
             )
-            _, instructions, _ = build_voice_prompt_and_greeting(profile, knowledge_context=kb_context)
+            _, instructions, _ = build_voice_prompt_and_greeting(
+                profile,
+                knowledge_context=kb_context,
+                caller_phone=self.call_callers.get(call_id, ""),
+            )
             return instructions
         except Exception as exc:
             logger.warning("live_voice_instructions_fallback", call_id=call_id, error=str(exc))
@@ -1037,8 +1091,32 @@ class WhatsAppCallManager:
         call_id: str,
         client: Any,
     ) -> None:
-        """Stream LLM sentences and pipeline TTS generation concurrently."""
+        """Execute CRM/Calendar tools when needed or stream LLM sentences with pipelined TTS."""
         voice_instructions = await self._build_live_voice_instructions(call_id, user_text)
+        action_cues = (
+            "build", "develop", "manufacture", "project", "software", "app", "quote",
+            "meeting", "schedule", "appointment", "book", "calendar", "call back",
+            "name is", "email", "@", "location", "address", "company", "budget",
+        )
+        text_lower = user_text.lower()
+        history = self.call_history.get(call_id, [])
+        recent_joined = " ".join(m.get("content", "").lower() for m in history[-4:])
+        if any(cue in text_lower or cue in recent_joined for cue in action_cues):
+            from whatsapp_agent.calling.voice_tools import run_voice_agent_turn
+            ai_text, executed_tools = await run_voice_agent_turn(
+                system_prompt=voice_instructions,
+                user_text=user_text,
+                conversation_history=history[-8:-1],
+                workspace_id=self.call_workspaces.get(call_id),
+                caller_phone=self.call_callers.get(call_id),
+            )
+            if executed_tools:
+                logger.info("whatsapp_call_streaming_tools_executed", call_id=call_id, tools=[t.get("tool") for t in executed_tools])
+            if ai_text:
+                if call_id in self.call_history:
+                    self.call_history[call_id].append({"role": "assistant", "content": ai_text})
+                await self._synthesize_and_speak(ai_track, ai_text)
+            return
         history = self.call_history.get(call_id, [])
         recent_history = history[-8:] if len(history) > 8 else list(history)
         messages = [{"role": "system", "content": voice_instructions}] + recent_history
@@ -1117,6 +1195,7 @@ class WhatsAppCallManager:
         self.call_history.pop(call_id, None)
         self.call_contexts.pop(call_id, None)
         self.call_workspaces.pop(call_id, None)
+        self.call_callers.pop(call_id, None)
         if pc:
             try:
                 await pc.close()
