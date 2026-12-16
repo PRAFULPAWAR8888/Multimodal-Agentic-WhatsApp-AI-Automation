@@ -332,3 +332,66 @@ async def test_lead_agent_triggers_lead_auto_update():
             assert args["budget"] == "$50,000"
             assert args["requirement"] == "Enterprise security AI integration"
             assert args["qualification_score"] == 95
+
+
+@pytest.mark.asyncio
+async def test_update_crm_lead_scopes_to_workspace_even_if_external_crm_fails(test_engine) -> None:  # type: ignore[no-untyped-def]
+    """Verify update_crm_lead saves locally into the passed workspace_id even when external CRM fails."""
+    from sqlalchemy import delete, select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+    from whatsapp_agent.database.models.leads import Lead
+    from whatsapp_agent.database.models.users import User
+    from whatsapp_agent.database.models.workspaces import Workspace
+    from whatsapp_agent.tools.definitions.crm_tools import update_crm_lead
+
+    factory = async_sessionmaker(bind=test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async with factory() as setup_db:
+        user = User(email=f"lead-scope-{uuid.uuid4()}@example.com", hashed_password="x", full_name="Owner")
+        setup_db.add(user)
+        await setup_db.flush()
+
+        ws1 = Workspace(name="Old Admin WS", slug=f"old-{uuid.uuid4().hex[:6]}", owner_id=user.id)
+        ws2 = Workspace(name="New Admin WS", slug=f"new-{uuid.uuid4().hex[:6]}", owner_id=user.id)
+        setup_db.add_all([ws1, ws2])
+        await setup_db.flush()
+
+        existing_old = Lead(workspace_id=ws1.id, phone="+919999000111", name="Old Lead")
+        setup_db.add(existing_old)
+        await setup_db.commit()
+        user_id, ws1_id, ws2_id = user.id, ws1.id, ws2.id
+
+    mock_crm = AsyncMock()
+    mock_crm.update_lead.return_value = False
+
+    try:
+        with patch("whatsapp_agent.tools.definitions.crm_tools.get_crm_provider", return_value=mock_crm):
+            with patch("whatsapp_agent.database.session._get_session_factory", return_value=factory):
+                res = await update_crm_lead(
+                    workspace_id=str(ws2_id),
+                    phone="+919999000111",
+                    client_name="New Admin Lead",
+                    email="newadmin@example.com",
+                    reasons_to_reach_us="Manufacturing Glass",
+                )
+
+        assert res["status"] == "success"
+        assert res["local_db_saved"] is True
+        assert res["external_crm_synced"] is False
+        assert res["workspace_id"] == str(ws2_id)
+
+        async with factory() as verify_db:
+            ws2_lead = (
+                await verify_db.execute(
+                    select(Lead).where(Lead.workspace_id == ws2_id, Lead.phone == "+919999000111")
+                )
+            ).scalar_one_or_none()
+            assert ws2_lead is not None
+            assert ws2_lead.name == "New Admin Lead"
+    finally:
+        async with factory() as clean_db:
+            await clean_db.execute(delete(Lead).where(Lead.workspace_id.in_([ws1_id, ws2_id])))
+            await clean_db.execute(delete(Workspace).where(Workspace.id.in_([ws1_id, ws2_id])))
+            await clean_db.execute(delete(User).where(User.id == user_id))
+            await clean_db.commit()
+

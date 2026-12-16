@@ -1,3 +1,5 @@
+from typing import Any
+
 from whatsapp_agent.tools.registry import default_registry, RiskLevel
 from whatsapp_agent.integrations.crm.factory import get_crm_provider
 
@@ -65,29 +67,71 @@ async def get_ticket_status(ticket_id: str):
     },
     risk_level=RiskLevel.MEDIUM
 )
-async def update_crm_lead(lead_id: str | None = None, **kwargs):
+async def update_crm_lead(lead_id: str | None = None, workspace_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
     crm = get_crm_provider()
     res = await crm.update_lead(lead_id=lead_id, **kwargs)
 
-    # Sync local PostgreSQL lead record if phone is known
+    # Sync local PostgreSQL lead record scoped to the active workspace
     phone = kwargs.get("phone") or kwargs.get("mobile_no")
+    db_saved = False
+    resolved_ws_id: str | None = workspace_id
+    saved_lead_id: str | None = None
+
     if phone:
         try:
-            from whatsapp_agent.database.session import _get_session_factory
-            from whatsapp_agent.database.models.leads import Lead
+            import uuid
             from sqlalchemy import select
+            from whatsapp_agent.config.settings import get_settings
+            from whatsapp_agent.database.models.leads import Lead, LeadIntent, LeadStatus
+            from whatsapp_agent.database.models.whatsapp import WhatsAppAccount
+            from whatsapp_agent.database.models.workspaces import Workspace
+            from whatsapp_agent.database.session import _get_session_factory
+
             factory = _get_session_factory()
             async with factory() as db:
-                stmt = select(Lead).where(Lead.phone == phone).order_by(Lead.created_at.desc())
+                ws_uuid: uuid.UUID | None = None
+                if workspace_id:
+                    try:
+                        ws_uuid = uuid.UUID(str(workspace_id))
+                    except ValueError:
+                        ws_uuid = None
+
+                if ws_uuid is None:
+                    settings = get_settings()
+                    pid = (settings.whatsapp_phone_number_id or "").strip()
+                    if pid:
+                        acc = (
+                            await db.execute(
+                                select(WhatsAppAccount)
+                                .where(WhatsAppAccount.phone_number_id == pid)
+                                .limit(1)
+                            )
+                        ).scalar_one_or_none()
+                        if acc:
+                            ws_uuid = acc.workspace_id
+
+                if ws_uuid is None:
+                    ws = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
+                    ws_uuid = ws.id if ws else uuid.uuid4()
+
+                resolved_ws_id = str(ws_uuid)
+
+                stmt = (
+                    select(Lead)
+                    .where(Lead.workspace_id == ws_uuid, Lead.phone == str(phone))
+                    .order_by(Lead.created_at.desc())
+                )
                 lead = (await db.execute(stmt)).scalars().first()
+
+                name_val = kwargs.get("client_name") or kwargs.get("name")
+                reason_val = kwargs.get("reasons_to_reach_us") or kwargs.get("requirement")
+                address_val = kwargs.get("address")
+
                 if lead:
-                    name_val = kwargs.get("client_name") or kwargs.get("name")
                     if name_val:
                         lead.name = name_val
                     if kwargs.get("email"):
                         lead.email = kwargs.get("email")
-                    reason_val = kwargs.get("reasons_to_reach_us") or kwargs.get("requirement")
-                    address_val = kwargs.get("address")
                     if reason_val and address_val:
                         lead.requirement = f"{reason_val} (Location: {address_val})"
                     elif reason_val:
@@ -99,19 +143,13 @@ async def update_crm_lead(lead_id: str | None = None, **kwargs):
                     if lead_id and not lead.crm_contact_id:
                         lead.crm_contact_id = lead_id
                     await db.commit()
+                    saved_lead_id = str(lead.id)
+                    db_saved = True
                 else:
-                    import uuid
-                    from whatsapp_agent.database.models.leads import LeadStatus, LeadIntent
-                    from whatsapp_agent.database.models.workspaces import Workspace
-                    ws = (await db.execute(select(Workspace).limit(1))).scalar_one_or_none()
-                    ws_id = ws.id if ws else uuid.uuid4()
-                    name_val = kwargs.get("client_name") or kwargs.get("name") or "New Lead"
-                    reason_val = kwargs.get("reasons_to_reach_us") or kwargs.get("requirement") or ""
-                    address_val = kwargs.get("address")
                     new_lead = Lead(
-                        workspace_id=ws_id,
-                        phone=phone,
-                        name=name_val,
+                        workspace_id=ws_uuid,
+                        phone=str(phone),
+                        name=name_val or "New Lead",
                         email=kwargs.get("email"),
                         company=kwargs.get("company") or None,
                         requirement=f"{reason_val} (Location: {address_val})" if reason_val and address_val else (reason_val or "Inquiry"),
@@ -119,14 +157,22 @@ async def update_crm_lead(lead_id: str | None = None, **kwargs):
                         lead_score=kwargs.get("lead_score") or 75,
                         status=LeadStatus.QUALIFIED,
                         intent=LeadIntent.PURCHASE,
-                        crm_contact_id=lead_id
+                        crm_contact_id=lead_id,
                     )
                     db.add(new_lead)
                     await db.commit()
-        except Exception:
-            pass
+                    await db.refresh(new_lead)
+                    saved_lead_id = str(new_lead.id)
+                    db_saved = True
+        except Exception as db_exc:
+            from whatsapp_agent.observability.logging import get_logger
+            get_logger(__name__).error("crm_local_db_sync_failed", phone=phone, error=str(db_exc))
 
     return {
-        "status": "success" if res else "failed",
-        "updated_fields": {k: v for k, v in kwargs.items() if v is not None}
+        "status": "success" if (res or db_saved) else "failed",
+        "local_db_saved": db_saved,
+        "external_crm_synced": bool(res),
+        "lead_id": saved_lead_id,
+        "workspace_id": resolved_ws_id,
+        "updated_fields": {k: v for k, v in kwargs.items() if v is not None},
     }

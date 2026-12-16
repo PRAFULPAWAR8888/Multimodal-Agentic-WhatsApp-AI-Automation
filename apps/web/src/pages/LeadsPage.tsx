@@ -29,8 +29,8 @@ export default function LeadsPage() {
   })
   const [submitting, setSubmitting] = useState(false)
 
-  const fetchLeadsAndStats = async () => {
-    setLoading(true)
+  const fetchLeadsAndStats = async (silent = false) => {
+    if (!silent) setLoading(true)
     try {
       const [leadsRes, statsRes] = await Promise.all([
         apiClient.get('/leads'),
@@ -41,12 +41,23 @@ export default function LeadsPage() {
     } catch (err) {
       console.error('Failed to load leads', err)
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   useEffect(() => {
     fetchLeadsAndStats()
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchLeadsAndStats(true)
+      }
+    }, 15000)
+    const onFocus = () => fetchLeadsAndStats(true)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.clearInterval(intervalId)
+      window.removeEventListener('focus', onFocus)
+    }
   }, [])
 
   const handleSyncToCrm = async (leadId: string) => {
@@ -156,7 +167,7 @@ export default function LeadsPage() {
         </div>
         <div className="flex items-center gap-2">
           <button
-            onClick={fetchLeadsAndStats}
+            onClick={() => fetchLeadsAndStats()}
             disabled={loading}
             className="p-2 border border-border rounded-lg hover:bg-secondary text-muted-foreground transition-colors"
             title="Refresh Leads"

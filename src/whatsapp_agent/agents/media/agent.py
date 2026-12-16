@@ -231,7 +231,7 @@ async def media_agent_node(state: AgentState) -> AgentState:
         logger.error("media_agent_error", error=str(exc), exc_info=exc)
         return {
             **state,
-            "response_text": "Thank you for sharing your document. Our team at Associative has received it and will review it promptly.",
+            "response_text": "Thank you for sharing your document. Our team has received it and will review it promptly.",
             "error": f"Media agent error: {exc}",
         }
 

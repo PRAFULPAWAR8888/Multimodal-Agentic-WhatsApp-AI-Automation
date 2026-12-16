@@ -339,13 +339,14 @@ async def crm_agent_node(state: AgentState) -> AgentState:
                                 await tool_runner.execute(
                                     tool_name="update_crm_lead",
                                     arguments={
+                                        "workspace_id": workspace_id,
                                         "phone": phone,
                                         "client_name": c_name or "Valued Client",
                                         "email": c_email or "",
                                         "address": c_addr or "",
                                         "reasons_to_reach_us": c_reason or effective_text
                                     },
-                                    context={"is_authenticated": True, "user_id": phone}
+                                    context={"is_authenticated": True, "user_id": phone, "workspace_id": workspace_id}
                                 )
                                 tools_executed = True
                             except Exception as fe:
@@ -381,12 +382,14 @@ async def crm_agent_node(state: AgentState) -> AgentState:
                 elif fn_name in ["create_ticket", "update_crm_lead"]:
                     if "phone" not in args or not args["phone"] or str(args["phone"]).lower() in ["not specified yet", "pending", "unknown", "none"]:
                         args["phone"] = phone
+                    if fn_name == "update_crm_lead" and workspace_id and not args.get("workspace_id"):
+                        args["workspace_id"] = workspace_id
 
                 try:
                     result = await tool_runner.execute(
                         tool_name=fn_name,
                         arguments=args,
-                        context={"is_authenticated": True, "user_id": phone}
+                        context={"is_authenticated": True, "user_id": phone, "workspace_id": workspace_id}
                     )
                     tool_results_content.append(f"Tool {fn_name} result: {json.dumps(result)}")
                 except ToolExecutionError as exc:
