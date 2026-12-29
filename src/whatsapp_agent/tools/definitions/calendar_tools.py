@@ -15,6 +15,13 @@ from whatsapp_agent.integrations.calendar.factory import get_calendar_provider
 )
 async def get_availability(date: str):
     calendar = get_calendar_provider()
+    check_creds = getattr(calendar, "_ensure_credentials", None)
+    if callable(check_creds) and not check_creds():
+        return {
+            "authenticated": False,
+            "slots": [],
+            "error": "Google Calendar is not authenticated or its token has expired. Please re-authenticate via /api/v1/calendar/google/login.",
+        }
     return await calendar.get_availability(date)
 
 @default_registry.register(

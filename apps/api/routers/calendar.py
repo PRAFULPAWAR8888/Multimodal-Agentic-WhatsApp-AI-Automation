@@ -40,6 +40,25 @@ def get_google_client_config() -> dict[str, Any]:
     }
 
 
+@router.get("/google/status")
+async def google_calendar_status() -> dict[str, Any]:
+    """Check whether Google Calendar credentials are currently valid."""
+    current_settings = get_settings()
+    token_exists = os.path.exists(TOKEN_FILE)
+    authenticated = False
+    if current_settings.calendar_provider.value == "google":
+        from whatsapp_agent.integrations.calendar.google import GoogleCalendarProvider
+
+        provider = GoogleCalendarProvider()
+        authenticated = provider._ensure_credentials() is not None
+    return {
+        "calendar_provider": current_settings.calendar_provider.value,
+        "token_file_exists": token_exists,
+        "authenticated": authenticated,
+        "login_url": "/api/v1/calendar/google/login",
+    }
+
+
 @router.get("/google/login")
 async def google_calendar_login(request: Request):
     """Initiates the Google Calendar OAuth2 flow."""

@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime
 import os
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -95,6 +96,7 @@ class GoogleCalendarProvider(CalendarProvider):
                 return standard_slots
 
             parsed_busy = []
+            local_tz = ZoneInfo("Asia/Kolkata")
             for item in items:
                 if item.get("transparency") == "transparent":
                     continue
@@ -102,8 +104,10 @@ class GoogleCalendarProvider(CalendarProvider):
                 end_raw = item.get("end", {}).get("dateTime")
                 if not start_raw or not end_raw:
                     continue
-                b_start = datetime.datetime.fromisoformat(start_raw).replace(tzinfo=None)
-                b_end = datetime.datetime.fromisoformat(end_raw).replace(tzinfo=None)
+                b_start_dt = datetime.datetime.fromisoformat(start_raw)
+                b_end_dt = datetime.datetime.fromisoformat(end_raw)
+                b_start = (b_start_dt.astimezone(local_tz) if b_start_dt.tzinfo else b_start_dt).replace(tzinfo=None)
+                b_end = (b_end_dt.astimezone(local_tz) if b_end_dt.tzinfo else b_end_dt).replace(tzinfo=None)
                 parsed_busy.append((b_start, b_end))
 
             available = []
