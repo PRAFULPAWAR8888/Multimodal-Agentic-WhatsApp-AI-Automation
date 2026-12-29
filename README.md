@@ -8,36 +8,19 @@ Built in simple, modular Python and React/TypeScript so businesses can run an in
 
 ## Demo Videos
 
-Click either preview below (or the video link) to watch the full presentation MP4:
+The following videos demonstrate the Admin Dashboard and the multimodal WhatsApp assistant.
 
-<table>
-  <tr>
-    <th width="62%">1. Admin Web Dashboard Presentation</th>
-    <th width="38%">2. Live WhatsApp Multimodal &amp; Voice Call Presentation</th>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="docs/assets/demos/dashboard_presentation.mp4">
-        <img src="docs/assets/demos/dashboard_preview.gif" alt="Admin Web Dashboard Presentation Preview" width="100%" />
-      </a>
-    </td>
-    <td align="center">
-      <a href="docs/assets/demos/whatsapp_presentation.mp4">
-        <img src="docs/assets/demos/whatsapp_preview.gif" alt="Live WhatsApp Multimodal and Voice Call Presentation Preview" width="230" />
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td>
-      End-to-end walkthrough of the Admin Web Dashboard, multi-tenant workspace settings, live Inbox, Leads CRM, Knowledge Base, Analytics, and Playground.<br/>
-      &#9654;&#65039; <a href="docs/assets/demos/dashboard_presentation.mp4"><strong>Watch Full Video (<code>dashboard_presentation.mp4</code>)</strong></a>
-    </td>
-    <td>
-      Live WhatsApp Cloud API demo showing image recognition, voice notes (STT), automated Google Calendar + Google Meet scheduling, CRM lead capture, and real-time voice calling.<br/>
-      &#9654;&#65039; <a href="docs/assets/demos/whatsapp_presentation.mp4"><strong>Watch Full Video (<code>whatsapp_presentation.mp4</code>)</strong></a>
-    </td>
-  </tr>
-</table>
+### 1. Admin Web Dashboard Presentation
+
+End-to-end walkthrough of the Admin Web Dashboard, workspace settings, live Inbox, Leads CRM, Knowledge Base, Analytics, and Playground.
+
+https://github.com/user-attachments/assets/a5209e09-2a7a-4a8d-ad22-481655490568
+
+### 2. WhatsApp Multimodal & Voice Call Presentation
+
+Live WhatsApp demonstration covering image recognition, voice notes (speech-to-text), Google Calendar and Google Meet scheduling, CRM lead capture, and voice calling.
+
+https://github.com/user-attachments/assets/33cb6ecb-3b2a-4491-8a9c-9686d2bf8b1a
 
 ---
 
