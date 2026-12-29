@@ -6,6 +6,14 @@ Built in simple, modular Python and React/TypeScript so businesses can run an in
 
 ---
 
+## Demo Videos
+
+| # | Demo | Description | Video |
+|---|---|---|---|
+| 1 | **Dashboard Presentation** | End-to-end walkthrough of the Admin Web Dashboard, multi-tenant workspace settings, live Inbox, Leads CRM, Knowledge Base, and Playground | [Watch Demo 1 (`dashboard_presentation.mp4`)](docs/assets/demos/dashboard_presentation.mp4) |
+
+---
+
 ## Key Capabilities
 
 - **Intelligent Multi-Agent Routing (LangGraph)**
