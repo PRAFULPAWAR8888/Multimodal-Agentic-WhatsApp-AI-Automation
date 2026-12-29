@@ -16,6 +16,7 @@ Architecture:
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -168,19 +169,23 @@ async def supervisor_node(state: AgentState) -> AgentState:
     effective_text = "\n\n".join(parts)
 
     if not effective_text.strip():
+        is_media_modality = state.get("input_modality") in {"image", "document"}
         logger.warning(
             "supervisor_empty_text",
             workspace_id=workspace_id,
             message_id=message_id,
+            modality=state.get("input_modality"),
         )
+        fallback_intent = "media_analysis" if is_media_modality else "unknown"
+        fallback_agent = "media" if is_media_modality else "knowledge"
         return {
             **state,
             "effective_text": effective_text,
-            "intent": "unknown",
+            "intent": fallback_intent,
             "confidence_score": 0.0,
-            "routed_to_agent": "knowledge",
+            "routed_to_agent": fallback_agent,
             "language_detected": "en",
-            "max_output_tokens": ResponseBudgetManager.get_output_budget("unknown")
+            "max_output_tokens": ResponseBudgetManager.get_output_budget(fallback_intent),
         }
 
     # Deterministic bypass for simple messages to save LLM tokens
@@ -266,15 +271,25 @@ async def supervisor_node(state: AgentState) -> AgentState:
         intents=intents_str,
     )
 
-    # Check for escalation keywords from business profile BEFORE calling LLM
+    # Check escalation keywords ONLY against customer-authored text (caption or voice transcript),
+    # never against extracted image/document OCR/VLM text where words like "support" or "help" appear incidentally.
     escalation_keywords: list[str] = []
     if profile := state.get("business_profile"):
         escalation_keywords = profile.get("escalation_keywords_json") or []
 
-    keyword_escalation = any(
-        kw.lower() in effective_text.lower()
-        for kw in escalation_keywords
-        if kw
+    user_authored_text = "\n".join(
+        p for p in [state.get("raw_text"), state.get("transcription")] if p
+    ).strip().lower()
+    if not user_authored_text and state.get("input_modality") not in {"image", "document"}:
+        user_authored_text = effective_text.lower()
+
+    keyword_escalation = bool(
+        user_authored_text
+        and any(
+            re.search(rf"(?<!\w){re.escape(kw.strip().lower())}(?!\w)", user_authored_text)
+            for kw in escalation_keywords
+            if kw and kw.strip()
+        )
     )
 
     try:

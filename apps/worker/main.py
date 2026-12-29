@@ -369,22 +369,22 @@ async def process_image_message(ctx: dict[str, Any], message_id: str) -> None:
 
             async def _safe_ocr() -> str:
                 try:
-                    text = await asyncio.wait_for(ocr.extract_text(image_bytes), timeout=15.0)
+                    text = await asyncio.wait_for(ocr.extract_text(image_bytes), timeout=30.0)
                     if len(text) > 2000:
                         text = text[:2000] + "... [TRUNCATED]"
                     return str(text)
                 except Exception as e:
-                    logger.warning("ocr_failed_or_timed_out", error=str(e))
+                    logger.warning("ocr_failed_or_timed_out", error=str(e) or type(e).__name__)
                     return ""
 
             async def _safe_vlm() -> str:
                 try:
-                    desc = await asyncio.wait_for(vlm.describe_image(image_bytes, vision_prompt), timeout=25.0)
+                    desc = await asyncio.wait_for(vlm.describe_image(image_bytes, vision_prompt), timeout=45.0)
                     if len(desc) > 1500:
                         desc = desc[:1500] + "... [TRUNCATED]"
                     return str(desc)
                 except Exception as e:
-                    logger.warning("vlm_failed", error=str(e))
+                    logger.warning("vlm_failed", error=str(e) or type(e).__name__)
                     return ""
 
             # 2 & 3. Run OCR and VLM concurrently
@@ -551,8 +551,9 @@ async def run_agent(ctx: dict[str, Any], agent_run_id: str) -> None:
             text_to_process = "Empty message"
 
         # Check for newer inbound messages from the same contact in this conversation to debounce
+        # consecutive text bursts, while never dropping analyzed image/document attachments.
         newer_msg = None
-        if message.timestamp is not None:
+        if message.modality not in (Modality.IMAGE, Modality.DOCUMENT) and message.timestamp is not None:
             newer_msg_stmt = select(WhatsAppMessage).where(
                 WhatsAppMessage.conversation_id == message.conversation_id,
                 WhatsAppMessage.contact_id == message.contact_id,
@@ -630,7 +631,7 @@ async def run_agent(ctx: dict[str, Any], agent_run_id: str) -> None:
             "message_id": str(message.id),
             "contact_wa_id": contact_wa_id,
             "contact_name": (getattr(contact, "name", None) or getattr(contact, "profile_name", None)) if contact else None,
-            "raw_text": processed_text,
+            "raw_text": processed_text if raw_text else ("" if message.modality in (Modality.IMAGE, Modality.DOCUMENT) else processed_text),
             "transcription": transcription if guard_result.is_valid and not guard_result.was_truncated else "",
             "image_analysis": message.image_analysis or "",
             "document_text": message.document_text or "",
@@ -947,14 +948,16 @@ async def startup(ctx: dict[str, Any]) -> None:
     except Exception as e:
         logger.error("failed_to_init_mcp_servers", error=str(e))
 
-    # Pre-warm embedding model in background thread so first RAG query doesn't hit 4s timeout
+    # Pre-warm embedding model and PaddleOCR in background threads so first queries don't time out
     try:
         import asyncio
         from whatsapp_agent.rag.embedding.sentence_transformers import get_embedding_provider
+        from whatsapp_agent.documents.ocr import _load_paddleocr
         loop = asyncio.get_running_loop()
         loop.run_in_executor(None, get_embedding_provider()._get_model)
+        loop.run_in_executor(None, _load_paddleocr)
     except Exception as e:
-        logger.warning("embedding_warmup_skipped", error=str(e))
+        logger.warning("worker_model_warmup_skipped", error=str(e))
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
