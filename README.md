@@ -8,9 +8,36 @@ Built in simple, modular Python and React/TypeScript so businesses can run an in
 
 ## Demo Videos
 
-| # | Demo | Description | Video |
-|---|---|---|---|
-| 1 | **Dashboard Presentation** | End-to-end walkthrough of the Admin Web Dashboard, multi-tenant workspace settings, live Inbox, Leads CRM, Knowledge Base, and Playground | [Watch Demo 1 (`dashboard_presentation.mp4`)](docs/assets/demos/dashboard_presentation.mp4) |
+Click either preview below (or the video link) to watch the full presentation MP4:
+
+<table>
+  <tr>
+    <th width="62%">1. Admin Web Dashboard Presentation</th>
+    <th width="38%">2. Live WhatsApp Multimodal &amp; Voice Call Presentation</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="docs/assets/demos/dashboard_presentation.mp4">
+        <img src="docs/assets/demos/dashboard_preview.gif" alt="Admin Web Dashboard Presentation Preview" width="100%" />
+      </a>
+    </td>
+    <td align="center">
+      <a href="docs/assets/demos/whatsapp_presentation.mp4">
+        <img src="docs/assets/demos/whatsapp_preview.gif" alt="Live WhatsApp Multimodal and Voice Call Presentation Preview" width="230" />
+      </a>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      End-to-end walkthrough of the Admin Web Dashboard, multi-tenant workspace settings, live Inbox, Leads CRM, Knowledge Base, Analytics, and Playground.<br/>
+      &#9654;&#65039; <a href="docs/assets/demos/dashboard_presentation.mp4"><strong>Watch Full Video (<code>dashboard_presentation.mp4</code>)</strong></a>
+    </td>
+    <td>
+      Live WhatsApp Cloud API demo showing image recognition, voice notes (STT), automated Google Calendar + Google Meet scheduling, CRM lead capture, and real-time voice calling.<br/>
+      &#9654;&#65039; <a href="docs/assets/demos/whatsapp_presentation.mp4"><strong>Watch Full Video (<code>whatsapp_presentation.mp4</code>)</strong></a>
+    </td>
+  </tr>
+</table>
 
 ---
 
